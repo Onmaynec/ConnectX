@@ -39,6 +39,7 @@ class ExternalTlsEvidenceInstrumentedTest {
         val packageName = context.packageName
         val statuses = LinkedBlockingQueue<Intent>()
         val responder = LoopbackTlsEvidenceServer()
+        val measuredFdDeltas = mutableListOf<Int>()
         var activity: Activity? = null
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -82,14 +83,25 @@ class ExternalTlsEvidenceInstrumentedTest {
                     ),
                 )
                 val result = awaitTerminalStatus(statuses)
-                assertSuccessfulEvidenceResult(
+                val measuredFdDelta = assertSuccessfulEvidenceResult(
                     result = result,
                     responder = responder,
                     expectedTotalConnections = CONNECTIONS_PER_SESSION * (sessionIndex + 1L),
                     expectMeasuredFd = sessionIndex > 0,
                 )
+                measuredFdDelta?.let(measuredFdDeltas::add)
                 assertFalse(NativeTunBridge.isRunning())
             }
+
+            assertEquals(
+                "expected exactly two measured sessions after the explicit warm-up",
+                SESSIONS_PER_TEST - 1,
+                measuredFdDeltas.size,
+            )
+            assertTrue(
+                "FD deltas $measuredFdDeltas exceeded budget $FD_ALLOWED_DELTA",
+                measuredFdDeltas.all { delta -> delta <= FD_ALLOWED_DELTA },
+            )
         } finally {
             runCatching {
                 context.startService(
@@ -112,7 +124,7 @@ class ExternalTlsEvidenceInstrumentedTest {
         responder: LoopbackTlsEvidenceServer,
         expectedTotalConnections: Long,
         expectMeasuredFd: Boolean,
-    ) {
+    ): Int? {
         val nativeTrace = NativeTunBridge.transportDiagnostics()
         val failure = buildString {
             append(result.getStringExtra(TunnelContract.EXTRA_ERROR))
@@ -173,13 +185,10 @@ class ExternalTlsEvidenceInstrumentedTest {
             Int.MIN_VALUE,
         )
         assertTrue("missing FD teardown sample", fdAfter >= 0)
-        if (expectMeasuredFd) {
+        val measuredFdDelta = if (expectMeasuredFd) {
             assertTrue("missing measured FD baseline", fdBefore >= 0)
             assertEquals(fdAfter - fdBefore, fdDelta)
-            assertTrue(
-                "FD delta $fdDelta exceeded budget $FD_ALLOWED_DELTA",
-                fdDelta <= FD_ALLOWED_DELTA,
-            )
+            fdDelta
         } else {
             assertEquals("first native session must be explicit warm-up", -1, fdBefore)
             assertEquals(
@@ -187,6 +196,7 @@ class ExternalTlsEvidenceInstrumentedTest {
                 Int.MIN_VALUE,
                 fdDelta,
             )
+            null
         }
         assertEquals(
             3,
@@ -265,6 +275,7 @@ class ExternalTlsEvidenceInstrumentedTest {
         assertEquals(expectedTotalConnections, responderStats.responses)
         assertEquals(0L, responderStats.rejected)
         assertTrue(nativeTrace.contains("tcpFlows="))
+        return measuredFdDelta
     }
 
     private fun awaitTerminalStatus(statuses: LinkedBlockingQueue<Intent>): Intent {
