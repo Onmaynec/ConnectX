@@ -1,13 +1,10 @@
 package dev.connectx.app
 
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.VpnService
-import android.system.Os
-import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -21,7 +18,6 @@ import dev.connectx.vpn.nativebridge.NativeTunBridge
 import dev.connectx.vpn.relay.LoopbackTlsEvidenceServer
 import dev.connectx.vpn.relay.LoopbackTlsEvidenceStats
 import dev.connectx.vpn.service.ConnectXExternalTlsEvidenceService
-import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -43,7 +39,6 @@ class ExternalTlsEvidenceInstrumentedTest {
         val statuses = LinkedBlockingQueue<Intent>()
         val responder = LoopbackTlsEvidenceServer()
         val measuredFdDeltas = mutableListOf<Int>()
-        var activity: Activity? = null
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 intent?.let { statuses.offer(Intent(it)) }
@@ -69,13 +64,10 @@ class ExternalTlsEvidenceInstrumentedTest {
                 VpnService.prepare(context),
             )
 
-            activity = instrumentation.startActivitySync(
-                Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                },
-            )
-            instrumentation.waitForIdleSync()
-
+            // Keep the lifecycle gate headless. /proc/self/fd is process-wide,
+            // and an active Compose/HWUI renderer owns transient sync_file fence
+            // descriptors unrelated to TUN/native/relay teardown. The UI/report
+            // path is covered separately; this gate isolates evidence resources.
             repeat(SESSIONS_PER_TEST) { sessionIndex ->
                 ContextCompat.startForegroundService(
                     context,
@@ -86,7 +78,6 @@ class ExternalTlsEvidenceInstrumentedTest {
                     ),
                 )
                 val result = awaitTerminalStatus(statuses)
-                logPrivacySafeFdDiagnostics(sessionIndex + 1)
                 val measuredFdDelta = assertSuccessfulEvidenceResult(
                     result = result,
                     responder = responder,
@@ -118,7 +109,6 @@ class ExternalTlsEvidenceInstrumentedTest {
             }
             responder.close()
             runCatching { context.unregisterReceiver(receiver) }
-            instrumentation.runOnMainSync { activity?.finish() }
             shell("appops set $packageName ACTIVATE_VPN default")
         }
     }
@@ -322,69 +312,6 @@ class ExternalTlsEvidenceInstrumentedTest {
         putExtra(TunnelContract.EXTRA_EVIDENCE_TEST_LOOPBACK_PORT, responderPort)
     }
 
-    private fun logPrivacySafeFdDiagnostics(sessionNumber: Int) {
-        val counts = linkedMapOf(
-            "eventfd" to 0,
-            "eventpoll" to 0,
-            "timerfd" to 0,
-            "inotify" to 0,
-            "anon_other" to 0,
-            "socket" to 0,
-            "pipe" to 0,
-            "device" to 0,
-            "other" to 0,
-        )
-        val anonymousKernelKinds = linkedMapOf<String, Int>()
-        File("/proc/self/fd").listFiles().orEmpty().forEach { fd ->
-            val target = runCatching { Os.readlink(fd.absolutePath) }.getOrNull()
-                ?: return@forEach
-            val kind = when {
-                target == "anon_inode:[eventfd]" -> "eventfd"
-                target == "anon_inode:[eventpoll]" -> "eventpoll"
-                target == "anon_inode:[timerfd]" -> "timerfd"
-                target == "anon_inode:[inotify]" -> "inotify"
-                target.startsWith("anon_inode:") -> {
-                    val kernelKind = target
-                        .removePrefix("anon_inode:")
-                        .removePrefix("[")
-                        .removeSuffix("]")
-                        .replace(Regex("[^A-Za-z0-9_.-]"), "_")
-                        .ifBlank { "unknown" }
-                    anonymousKernelKinds[kernelKind] =
-                        anonymousKernelKinds.getOrDefault(kernelKind, 0) + 1
-                    "anon_other"
-                }
-                target.startsWith("socket:") -> "socket"
-                target.startsWith("pipe:") -> "pipe"
-                target.startsWith("/dev/") -> "device"
-                else -> "other"
-            }
-            counts[kind] = counts.getValue(kind) + 1
-        }
-
-        val threads = Thread.getAllStackTraces().keys
-        val relayWorkers = threads.count { it.name.startsWith("connectx-relay-") }
-        val responderWorkers = threads.count {
-            it.name.startsWith("connectx-tls-evidence-client")
-        }
-        val evidenceWorkers = threads.count {
-            it.name.startsWith("connectx-external-tls-evidence")
-        }
-        val anonKinds = anonymousKernelKinds
-            .toSortedMap()
-            .entries
-            .joinToString(",") { (kind, count) -> "$kind=$count" }
-        Log.i(
-            FD_DIAGNOSTIC_TAG,
-            "session=$sessionNumber " +
-                counts.entries.joinToString(",") { (kind, count) -> "$kind=$count" } +
-                ",anonKinds={$anonKinds}" +
-                ",relayWorkers=$relayWorkers" +
-                ",responderWorkers=$responderWorkers" +
-                ",evidenceWorkers=$evidenceWorkers",
-        )
-    }
-
     private fun shell(command: String): String {
         val descriptor = InstrumentationRegistry.getInstrumentation()
             .uiAutomation
@@ -405,6 +332,5 @@ class ExternalTlsEvidenceInstrumentedTest {
         const val FD_ALLOWED_DELTA = 4
         const val TLS_HEADER_BYTES = 5L
         const val PROBE_TIMEOUT_SECONDS = 90L
-        const val FD_DIAGNOSTIC_TAG = "ConnectX-FD-DIAG"
     }
 }
