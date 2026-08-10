@@ -334,6 +334,7 @@ class ExternalTlsEvidenceInstrumentedTest {
             "device" to 0,
             "other" to 0,
         )
+        val anonymousKernelKinds = linkedMapOf<String, Int>()
         File("/proc/self/fd").listFiles().orEmpty().forEach { fd ->
             val target = runCatching { Os.readlink(fd.absolutePath) }.getOrNull()
                 ?: return@forEach
@@ -342,7 +343,17 @@ class ExternalTlsEvidenceInstrumentedTest {
                 target == "anon_inode:[eventpoll]" -> "eventpoll"
                 target == "anon_inode:[timerfd]" -> "timerfd"
                 target == "anon_inode:[inotify]" -> "inotify"
-                target.startsWith("anon_inode:") -> "anon_other"
+                target.startsWith("anon_inode:") -> {
+                    val kernelKind = target
+                        .removePrefix("anon_inode:")
+                        .removePrefix("[")
+                        .removeSuffix("]")
+                        .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                        .ifBlank { "unknown" }
+                    anonymousKernelKinds[kernelKind] =
+                        anonymousKernelKinds.getOrDefault(kernelKind, 0) + 1
+                    "anon_other"
+                }
                 target.startsWith("socket:") -> "socket"
                 target.startsWith("pipe:") -> "pipe"
                 target.startsWith("/dev/") -> "device"
@@ -359,10 +370,15 @@ class ExternalTlsEvidenceInstrumentedTest {
         val evidenceWorkers = threads.count {
             it.name.startsWith("connectx-external-tls-evidence")
         }
+        val anonKinds = anonymousKernelKinds
+            .toSortedMap()
+            .entries
+            .joinToString(",") { (kind, count) -> "$kind=$count" }
         Log.i(
             FD_DIAGNOSTIC_TAG,
             "session=$sessionNumber " +
                 counts.entries.joinToString(",") { (kind, count) -> "$kind=$count" } +
+                ",anonKinds={$anonKinds}" +
                 ",relayWorkers=$relayWorkers" +
                 ",responderWorkers=$responderWorkers" +
                 ",evidenceWorkers=$evidenceWorkers",
