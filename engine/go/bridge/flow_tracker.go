@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
 	M "github.com/xjasonlyu/tun2socks/v2/metadata"
 	"github.com/xjasonlyu/tun2socks/v2/proxy"
 )
@@ -67,6 +68,28 @@ func (t *flowTracker) waitEmpty(timeout time.Duration) bool {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// trackTCPOrigin keeps the gVisor-side connection tracked until tun2socks
+// reaches its final deferred originConn.Close(). Tracking only the remote
+// proxy socket is insufficient because upstream closes that socket before the
+// origin connection, which can make teardown appear complete too early.
+func (t *flowTracker) trackTCPOrigin(conn adapter.TCPConn) adapter.TCPConn {
+	tracked := &trackedTCPOriginConn{
+		TCPConn: conn,
+		tracker: t,
+	}
+	t.add(tracked)
+	return tracked
+}
+
+func (t *flowTracker) trackUDPOrigin(conn adapter.UDPConn) adapter.UDPConn {
+	tracked := &trackedUDPOriginConn{
+		UDPConn: conn,
+		tracker: t,
+	}
+	t.add(tracked)
+	return tracked
 }
 
 type trackedDialer struct {
@@ -134,4 +157,43 @@ func (c *trackedPacketConn) Close() error {
 
 func (c *trackedPacketConn) requestClose() {
 	_ = c.PacketConn.Close()
+}
+
+type trackedTCPOriginConn struct {
+	adapter.TCPConn
+	tracker *flowTracker
+	once    sync.Once
+}
+
+var _ adapter.TCPConn = (*trackedTCPOriginConn)(nil)
+
+func (c *trackedTCPOriginConn) Close() error {
+	err := c.TCPConn.Close()
+	c.once.Do(func() { c.tracker.remove(c) })
+	return err
+}
+
+// requestClose wakes any copy blocked on the gVisor side, but intentionally
+// leaves the wrapper tracked until the upstream handler executes its deferred
+// Close. That point is the worker-completion barrier used by Session.Stop().
+func (c *trackedTCPOriginConn) requestClose() {
+	_ = c.TCPConn.Close()
+}
+
+type trackedUDPOriginConn struct {
+	adapter.UDPConn
+	tracker *flowTracker
+	once    sync.Once
+}
+
+var _ adapter.UDPConn = (*trackedUDPOriginConn)(nil)
+
+func (c *trackedUDPOriginConn) Close() error {
+	err := c.UDPConn.Close()
+	c.once.Do(func() { c.tracker.remove(c) })
+	return err
+}
+
+func (c *trackedUDPOriginConn) requestClose() {
+	_ = c.UDPConn.Close()
 }
