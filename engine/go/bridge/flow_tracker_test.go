@@ -94,6 +94,6 @@ type testTCPOriginConn struct {
 	net.Conn
 }
 
-func (*testTCPOriginConn) ID() *stack.TransportEndpointID {
-	return &stack.TransportEndpointID{}
+func (*testTCPOriginConn) ID() stack.TransportEndpointID {
+	return stack.TransportEndpointID{}
 }
