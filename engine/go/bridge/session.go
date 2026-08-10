@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
-	"github.com/xjasonlyu/tun2socks/v2/core/device/fdbased"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
@@ -29,7 +29,7 @@ const (
 	CodeStackInit      = 5
 )
 
-const bridgeReleaseVersion = "0.3.0-alpha.6"
+const bridgeReleaseVersion = "0.3.0-alpha.7"
 
 var upstreamCommit = "unknown"
 
@@ -43,21 +43,24 @@ var (
 type Session struct {
 	device device.Device
 	stack  *stack.Stack
+	nicID  tcpip.NICID
 	tunnel *tunnel.Tunnel
+	flows  *flowTracker
 }
 
 type countingTransportHandler struct {
 	delegate adapter.TransportHandler
+	tracker  *flowTracker
 }
 
 func (h *countingTransportHandler) HandleTCP(conn adapter.TCPConn) {
 	tcpFlowCount.Add(1)
-	h.delegate.HandleTCP(conn)
+	h.delegate.HandleTCP(h.tracker.trackTCPOrigin(conn))
 }
 
 func (h *countingTransportHandler) HandleUDP(conn adapter.UDPConn) {
 	udpFlowCount.Add(1)
-	h.delegate.HandleUDP(conn)
+	h.delegate.HandleUDP(h.tracker.trackUDPOrigin(conn))
 }
 
 var (
@@ -122,7 +125,7 @@ func Start(
 		return CodeInvalidInput, errors.New("SOCKS5 endpoint must use a numeric loopback address")
 	}
 
-	proxy, err := socks5.New(
+	rawProxy, err := socks5.New(
 		net.JoinHostPort(host, strconv.Itoa(port)),
 		username,
 		password,
@@ -131,7 +134,7 @@ func Start(
 		return CodeProxyInit, fmt.Errorf("create SOCKS5 proxy: %w", err)
 	}
 
-	dev, err := fdbased.Open(strconv.Itoa(tunFD), uint32(mtu), 0)
+	dev, err := openChannelTun(tunFD, uint32(mtu))
 	if err != nil {
 		return CodeDeviceInit, fmt.Errorf("open TUN fd: %w", err)
 	}
@@ -141,9 +144,19 @@ func Start(
 	udpFlowCount.Store(0)
 	manager := statistic.DefaultManager
 	manager.ResetStatistic()
-	transport := tunnel.New(proxy, manager)
+	flows := newFlowTracker()
+	transport := tunnel.New(
+		&trackedDialer{
+			delegate: rawProxy,
+			tracker:  flows,
+		},
+		manager,
+	)
 	transport.ProcessAsync()
-	countingHandler := &countingTransportHandler{delegate: transport}
+	countingHandler := &countingTransportHandler{
+		delegate: transport,
+		tracker:  flows,
+	}
 
 	netstack, err := core.CreateStack(&core.Config{
 		LinkEndpoint:     dev,
@@ -155,12 +168,36 @@ func Start(
 		return CodeStackInit, fmt.Errorf("create gVisor stack: %w", err)
 	}
 
+	nicID, err := singleNICID(netstack.NICInfo())
+	if err != nil {
+		for id := range netstack.NICInfo() {
+			_ = netstack.RemoveNIC(id)
+		}
+		netstack.Close()
+		netstack.Wait()
+		transport.Close()
+		dev.Close()
+		return CodeStackInit, err
+	}
+
 	active = &Session{
 		device: dev,
 		stack:  netstack,
+		nicID:  nicID,
 		tunnel: transport,
+		flows:  flows,
 	}
 	return CodeOK, nil
+}
+
+func singleNICID(nics map[tcpip.NICID]stack.NICInfo) (tcpip.NICID, error) {
+	if len(nics) != 1 {
+		return 0, fmt.Errorf("expected exactly one gVisor NIC, got %d", len(nics))
+	}
+	for id := range nics {
+		return id, nil
+	}
+	panic("unreachable: one-entry NIC map had no key")
 }
 
 func Stop() error {
@@ -173,13 +210,36 @@ func Stop() error {
 		return nil
 	}
 
-	// Closing the device first unblocks the reader owned by gVisor. Waiting on
-	// the stack before closing the device can deadlock a real Android TUN stop.
+	// Stop both proxy-side and gVisor-origin work first. The origin wrappers are
+	// deliberately retained in the tracker until tun2socks reaches the final
+	// deferred originConn.Close(), so an empty tracker now means the complete
+	// tunnel handler has exited rather than only its remote socket being closed.
+	session.flows.requestCloseAll()
+	var detachError error
+	if session.stack.HasNIC(session.nicID) {
+		if err := session.stack.RemoveNIC(session.nicID); err != nil {
+			detachError = fmt.Errorf("detach gVisor NIC %d: %s", session.nicID, err)
+		}
+	}
+
+	// channelTun cancellation stops both bounded workers before the numeric TUN
+	// descriptor is closed, preventing FD reuse races during teardown.
 	session.device.Close()
 	session.stack.Close()
 	session.stack.Wait()
+
+	// No new flow can be emitted after NIC detach. Cancel the upstream
+	// dispatcher, interrupt anything that raced with the first shutdown request,
+	// and require both origin and remote wrappers to observe their final Close.
 	session.tunnel.Close()
-	return nil
+	session.flows.requestCloseAll()
+	if !session.flows.waitEmpty(flowDrainTimeout) {
+		return fmt.Errorf(
+			"timed out draining %d native flow endpoint(s)",
+			session.flows.count(),
+		)
+	}
+	return detachError
 }
 
 func IsRunning() bool {

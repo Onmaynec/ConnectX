@@ -1,6 +1,5 @@
 package dev.connectx.app
 
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -33,13 +32,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ExternalTlsEvidenceInstrumentedTest {
     @Test
-    fun debuggableEvidencePathTraversesRealTunAndAllowsNextExplicitSession() {
+    fun threeEvidenceSessionsTraverseRealTunAndStayWithinFdBudget() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val packageName = context.packageName
         val statuses = LinkedBlockingQueue<Intent>()
         val responder = LoopbackTlsEvidenceServer()
-        var activity: Activity? = null
+        val measuredFdDeltas = mutableListOf<Int>()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 intent?.let { statuses.offer(Intent(it)) }
@@ -65,47 +64,39 @@ class ExternalTlsEvidenceInstrumentedTest {
                 VpnService.prepare(context),
             )
 
-            activity = instrumentation.startActivitySync(
-                Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                },
-            )
-            instrumentation.waitForIdleSync()
+            // Keep the lifecycle gate headless. /proc/self/fd is process-wide,
+            // and an active Compose/HWUI renderer owns transient sync_file fence
+            // descriptors unrelated to TUN/native/relay teardown. The UI/report
+            // path is covered separately; this gate isolates evidence resources.
+            repeat(SESSIONS_PER_TEST) { sessionIndex ->
+                ContextCompat.startForegroundService(
+                    context,
+                    evidenceServiceIntent(
+                        context = context,
+                        action = TunnelContract.ACTION_START,
+                        responderPort = responderPort,
+                    ),
+                )
+                val result = awaitTerminalStatus(statuses)
+                val measuredFdDelta = assertSuccessfulEvidenceResult(
+                    result = result,
+                    responder = responder,
+                    expectedTotalConnections = CONNECTIONS_PER_SESSION * (sessionIndex + 1L),
+                    expectMeasuredFd = sessionIndex > 0,
+                )
+                measuredFdDelta?.let(measuredFdDeltas::add)
+                assertFalse(NativeTunBridge.isRunning())
+            }
 
-            ContextCompat.startForegroundService(
-                context,
-                evidenceServiceIntent(
-                    context = context,
-                    action = TunnelContract.ACTION_START,
-                    responderPort = responderPort,
-                ),
+            assertEquals(
+                "expected exactly two measured sessions after the explicit warm-up",
+                SESSIONS_PER_TEST - 1,
+                measuredFdDeltas.size,
             )
-            val first = awaitTerminalStatus(statuses)
-            assertSuccessfulEvidenceResult(
-                result = first,
-                responder = responder,
-                expectedTotalConnections = CONNECTIONS_PER_SESSION,
+            assertTrue(
+                "FD deltas $measuredFdDeltas exceeded budget $FD_ALLOWED_DELTA",
+                measuredFdDeltas.all { delta -> delta <= FD_ALLOWED_DELTA },
             )
-            assertFalse(NativeTunBridge.isRunning())
-
-            // LAB_APPROVED is scoped to the completed attempt. A second explicit
-            // user action must create a new bounded session without a fake
-            // cooldown or leaked TUN/native resource from the first attempt.
-            ContextCompat.startForegroundService(
-                context,
-                evidenceServiceIntent(
-                    context = context,
-                    action = TunnelContract.ACTION_START,
-                    responderPort = responderPort,
-                ),
-            )
-            val second = awaitTerminalStatus(statuses)
-            assertSuccessfulEvidenceResult(
-                result = second,
-                responder = responder,
-                expectedTotalConnections = CONNECTIONS_PER_SESSION * 2L,
-            )
-            assertFalse(NativeTunBridge.isRunning())
         } finally {
             runCatching {
                 context.startService(
@@ -118,7 +109,6 @@ class ExternalTlsEvidenceInstrumentedTest {
             }
             responder.close()
             runCatching { context.unregisterReceiver(receiver) }
-            instrumentation.runOnMainSync { activity?.finish() }
             shell("appops set $packageName ACTIVATE_VPN default")
         }
     }
@@ -127,7 +117,8 @@ class ExternalTlsEvidenceInstrumentedTest {
         result: Intent,
         responder: LoopbackTlsEvidenceServer,
         expectedTotalConnections: Long,
-    ) {
+        expectMeasuredFd: Boolean,
+    ): Int? {
         val nativeTrace = NativeTunBridge.transportDiagnostics()
         val failure = buildString {
             append(result.getStringExtra(TunnelContract.EXTRA_ERROR))
@@ -181,6 +172,26 @@ class ExternalTlsEvidenceInstrumentedTest {
             StrategySessionGateState.LAB_APPROVED.name,
             result.getStringExtra(TunnelContract.EXTRA_STRATEGY_GATE_STATE),
         )
+        val fdBefore = result.getIntExtra(TunnelContract.EXTRA_EVIDENCE_FD_BEFORE, -1)
+        val fdAfter = result.getIntExtra(TunnelContract.EXTRA_EVIDENCE_FD_AFTER, -1)
+        val fdDelta = result.getIntExtra(
+            TunnelContract.EXTRA_EVIDENCE_FD_DELTA,
+            Int.MIN_VALUE,
+        )
+        assertTrue("missing FD teardown sample", fdAfter >= 0)
+        val measuredFdDelta = if (expectMeasuredFd) {
+            assertTrue("missing measured FD baseline", fdBefore >= 0)
+            assertEquals(fdAfter - fdBefore, fdDelta)
+            fdDelta
+        } else {
+            assertEquals("first native session must be explicit warm-up", -1, fdBefore)
+            assertEquals(
+                "warm-up session must not publish a misleading FD delta",
+                Int.MIN_VALUE,
+                fdDelta,
+            )
+            null
+        }
         assertEquals(
             3,
             result.getIntExtra(TunnelContract.EXTRA_EVIDENCE_BASELINE_SUCCESSES, 0),
@@ -258,6 +269,7 @@ class ExternalTlsEvidenceInstrumentedTest {
         assertEquals(expectedTotalConnections, responderStats.responses)
         assertEquals(0L, responderStats.rejected)
         assertTrue(nativeTrace.contains("tcpFlows="))
+        return measuredFdDelta
     }
 
     private fun awaitTerminalStatus(statuses: LinkedBlockingQueue<Intent>): Intent {
@@ -316,6 +328,8 @@ class ExternalTlsEvidenceInstrumentedTest {
         const val TEST_PUBLIC_IPV4 = "93.184.216.34"
         const val EXPECTED_SPLIT_OFFSET = 43
         const val CONNECTIONS_PER_SESSION = 9L
+        const val SESSIONS_PER_TEST = 3
+        const val FD_ALLOWED_DELTA = 4
         const val TLS_HEADER_BYTES = 5L
         const val PROBE_TIMEOUT_SECONDS = 90L
     }
