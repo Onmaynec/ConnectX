@@ -50,16 +50,17 @@ type Session struct {
 
 type countingTransportHandler struct {
 	delegate adapter.TransportHandler
+	tracker  *flowTracker
 }
 
 func (h *countingTransportHandler) HandleTCP(conn adapter.TCPConn) {
 	tcpFlowCount.Add(1)
-	h.delegate.HandleTCP(conn)
+	h.delegate.HandleTCP(h.tracker.trackTCPOrigin(conn))
 }
 
 func (h *countingTransportHandler) HandleUDP(conn adapter.UDPConn) {
 	udpFlowCount.Add(1)
-	h.delegate.HandleUDP(conn)
+	h.delegate.HandleUDP(h.tracker.trackUDPOrigin(conn))
 }
 
 var (
@@ -152,7 +153,10 @@ func Start(
 		manager,
 	)
 	transport.ProcessAsync()
-	countingHandler := &countingTransportHandler{delegate: transport}
+	countingHandler := &countingTransportHandler{
+		delegate: transport,
+		tracker:  flows,
+	}
 
 	netstack, err := core.CreateStack(&core.Config{
 		LinkEndpoint:     dev,
@@ -206,9 +210,10 @@ func Stop() error {
 		return nil
 	}
 
-	// Stop proxy-side work first and detach the pure-Go channel endpoint while
-	// the owned TUN workers are still alive. RemoveNIC prevents further packet
-	// delivery without allocating or depending on gVisor kernel poller state.
+	// Stop both proxy-side and gVisor-origin work first. The origin wrappers are
+	// deliberately retained in the tracker until tun2socks reaches the final
+	// deferred originConn.Close(), so an empty tracker now means the complete
+	// tunnel handler has exited rather than only its remote socket being closed.
 	session.flows.requestCloseAll()
 	var detachError error
 	if session.stack.HasNIC(session.nicID) {
@@ -223,14 +228,14 @@ func Stop() error {
 	session.stack.Close()
 	session.stack.Wait()
 
-	// No new flow can be emitted after NIC detach. Cancel the dispatcher,
-	// interrupt any connection that raced with the first snapshot, and require
-	// every tunnel worker to reach its deferred wrapper Close.
+	// No new flow can be emitted after NIC detach. Cancel the upstream
+	// dispatcher, interrupt anything that raced with the first shutdown request,
+	// and require both origin and remote wrappers to observe their final Close.
 	session.tunnel.Close()
 	session.flows.requestCloseAll()
 	if !session.flows.waitEmpty(flowDrainTimeout) {
 		return fmt.Errorf(
-			"timed out draining %d native remote flow(s)",
+			"timed out draining %d native flow endpoint(s)",
 			session.flows.count(),
 		)
 	}
