@@ -1,0 +1,112 @@
+name: Ревизия слитых веток
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/revision-branch-cleanup.yml']
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+concurrency:
+  group: revision-branch-cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Удалить только заранее проверенные ветки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          skipped=0
+          deleted=0
+          while read -r branch expected; do
+            test "$branch" != main
+            git check-ref-format "refs/heads/$branch"
+            [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+            ref="refs/heads/$branch"
+            current="$(git ls-remote --heads origin "$ref" | cut -f1)"
+            if [[ -z "$current" ]]; then
+              echo "Already absent: $branch"
+              continue
+            fi
+            if [[ "$current" != "$expected" ]] || ! git merge-base --is-ancestor "$expected" origin/main; then
+              echo "Skipped changed or non-ancestor branch: $branch"
+              skipped=$((skipped+1))
+              continue
+            fi
+            encoded="$(jq -rn --arg ref "$branch" '$ref|@uri')"
+            protected="$(gh api "/repos/$GITHUB_REPOSITORY/branches/$encoded" --jq .protected)"
+            heads="$(gh api -X GET "/repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "head=$GITHUB_REPOSITORY_OWNER:$branch" --jq length)"
+            bases="$(gh api -X GET "/repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "base=$branch" --jq length)"
+            active=0
+            for status in queued in_progress waiting pending requested; do
+              count="$(gh api -X GET "/repos/$GITHUB_REPOSITORY/actions/runs" -f "branch=$branch" -f "status=$status" --jq .total_count)"
+              active=$((active+count))
+            done
+            if [[ "$protected" != false || "$heads" != 0 || "$bases" != 0 || "$active" != 0 ]]; then
+              echo "Skipped protected/active branch: $branch"
+              skipped=$((skipped+1))
+              continue
+            fi
+            # Recheck the latest main and its tree, not the initial checkout.
+            git fetch origin main
+            if ! git merge-base --is-ancestor "$expected" origin/main; then
+              echo "Skipped: ancestry changed: $branch"
+              skipped=$((skipped+1))
+              continue
+            fi
+            if git grep -I -q -F "$branch" origin/main -- . ':!.github/workflows/revision-branch-cleanup.yml'; then
+              echo "Skipped reference in main: $branch"
+              skipped=$((skipped+1))
+              continue
+            else
+              test "$?" -eq 1
+            fi
+            git push --force-with-lease="$ref:$expected" origin ":$ref"
+            echo "Removed $branch ($expected); preserved by main"
+            deleted=$((deleted+1))
+          done <<'BRANCHES'
+          docs/alpha3-final-release-notes 8c2774c7228c7fd50ae36ca340bc5725f7505cf7
+          feature/v0.2.0-alpha1 badeacc878ce75fdc53fe15f2fdd608409dcddc9
+          feature/v0.2.0-alpha1-ci ce440236904608c2583d1056448a8ddc8372cced
+          feature/v0.2.0-alpha2 11733e8a00a990944ad22ba93c36b8f05fed67cc
+          feature/v0.2.0-alpha3 3b8253f64775f85fa4fce09f981f6ac59112bc19
+          feature/v0.2.0-alpha4 aa86b9ca96535a88c86312f4bf7369a5825f71fa
+          feature/v0.2.0-alpha5 4165ce0776a774b34a0e02d1204955982ed32090
+          feature/v0.2.0-alpha6 ba113b083933468b9ec2a003e71e829951cd25fe
+          feature/v0.3.0-alpha1 3dbc3a51f3014cf31991e2eb3abbf2e4992d959a
+          feature/v0.3.0-alpha3 cea954e7421f57e51e5d0e0ea4129a0ba09f31e3
+          hotfix/alpha3-release-metadata 7ebb1c2281d9f062ebd5d3c2082e0869801ac776
+          hotfix/v0.2.0-alpha6-dns-race cfeca2f04dc3c28913ae45425080f1971a383f58
+          hotfix/v0.3.0-alpha1-strategy-foundation-test 0f8297a09a5a11b430affc150c673a74cda0be3a
+          ops/add-alpha3-sync-workflow 62d8e0e93d76d3b9e661fe0855607c660e7a5011
+          ops/cancel-stale-alpha3-publishers db58c42bf5a09ec7170207561d7329e700bb2c8b
+          ops/enable-alpha3-sync 470c5019f25ae9cd2f5b69f8e072f12404a9e786
+          ops/make-alpha3-sync-observable 065318630652f218910cdd2c956a03b88cd5d507
+          ops/remove-alpha3-sync-workflow e6947b41abc761e454f38f82cff9f3107aa3b759
+          ops/use-pr-target-alpha3-sync 743831cfbbff576f7bc113c5763ebd30f9fa127f
+          release/fix-alpha3-publish 3335bdf0fa0a9f66beeb9c54b7e6eb3620c246d3
+          release/publish-alpha4 e5f82a857aa0d55370fb9921f12802f79b7fa957
+          release/v0.1.0 12cab25762362b7ded28eabd8ab0253c5b7c7ad6
+          release/v0.2.0-alpha1-publish ec2591108f75a69e423ded7ef86c2967748ff062
+          release/v0.2.0-alpha2-publish 872c0758868a56e4f96230f59b27788b85da333a
+          release/v0.2.0-alpha5 5464a28e3d4b8f4837e54b9e82c42471164a0f5e
+          release/v0.2.0-alpha6 7ebff15dcedfde11da97299368746b23e27f05d5
+          release/v0.2.0-alpha6-reactivate dc155e24303b4024f83daa711973c9a2f4249e6a
+          release/v0.3.0-alpha1-final-publish 1c7138718f6cbb416fd1066ee8a4fc1d054ec69e
+          release/v0.3.0-alpha1-publish e7d663680f656b6d9727ade244ea53221bae6cd3
+          release/v0.3.0-alpha2-publish b4e17357218c56afa889019bd71106b1662638d1
+          release/v0.3.0-alpha3-after-cancel 58914ad35bd3bda7225c7b9933d46dfd70273da5
+          release/v0.3.0-alpha3-final 0349df88908d06d0d63e6f1282a14dcf30eceb62
+          release/v0.3.0-alpha3-publish d7a6a1bfecc1d8058bfb027b05eb4103ce2d1b76
+          release/v0.3.0-alpha3-reactivate 3e8bfa562af22e59322410271ef2bfd0f87676c7
+          BRANCHES
+          echo "Deleted: $deleted; skipped: $skipped"
+          test "$skipped" -eq 0
