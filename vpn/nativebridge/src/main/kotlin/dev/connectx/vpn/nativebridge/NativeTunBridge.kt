@@ -42,7 +42,7 @@ class NativeTunBridge private constructor() {
          */
         fun runtimeSmokeTest(): Result<NativeBridgeSmokeReport> = runCatching {
             requireLoaded()
-            check(!nativeIsRunning()) { "Native bridge was already running before smoke test" }
+            check(!nativeHasSession()) { "Native bridge was already running before smoke test" }
 
             val invalidStartCode = nativeStart(
                 tunFd = -1,
@@ -98,6 +98,18 @@ class NativeTunBridge private constructor() {
             return nativeIsRunning()
         }
 
+        /** Ownership includes terminally failed or quarantined native sessions. */
+        fun hasSession(): Boolean {
+            requireLoaded()
+            return nativeHasSession()
+        }
+
+        /** Empty for a healthy/no session. Never includes packet contents. */
+        fun terminalError(): String? {
+            requireLoaded()
+            return nativeTerminalError().takeIf { it.isNotBlank() }
+        }
+
         fun lastError(): String {
             requireLoaded()
             return nativeLastError()
@@ -133,6 +145,12 @@ class NativeTunBridge private constructor() {
 
         @JvmStatic
         private external fun nativeIsRunning(): Boolean
+
+        @JvmStatic
+        private external fun nativeHasSession(): Boolean
+
+        @JvmStatic
+        private external fun nativeTerminalError(): String
 
         @JvmStatic
         private external fun nativeLastError(): String
@@ -193,12 +211,12 @@ class NativeTunSession : Closeable {
     override fun close() {
         if (!started) return
         val result = NativeTunBridge.stop()
-        started = false
         check(result == NativeTunBridge.CODE_OK) {
             NativeTunBridge.lastError().ifBlank {
                 "Native bridge stop failed with code $result"
             }
         }
+        started = false
     }
 
     private fun closeDetachedFd(fd: Int) {

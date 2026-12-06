@@ -10,9 +10,9 @@ ConnectX не является сервисом удалённого VPN и не
 
 ConnectX не выполняет MITM, не расшифровывает HTTPS, не устанавливает пользовательские сертификаты и не записывает содержимое трафика.
 
-## Текущая версия разработки: v0.3.0-alpha.8
+## Текущая версия разработки: v0.3.0-alpha.9
 
-Alpha.8 — Reliability & Safety: сериализация native lifecycle, идентичность сессий при пересоздании UI, защита от поздних результатов, строгие проверки provenance и безопасный collector. Режим TEST-NET и schema v3 сохранены.
+Alpha.9 — Lifecycle & Resource Management: единый координатор VPN-сервисов, асинхронный teardown, terminal errors TUN workers, карантин незавершённых сессий и накопительный gate из 50 native TUN циклов. Режим TEST-NET и schema v3 сохранены.
 
 ### Проверка TLS-стратегии
 
@@ -96,16 +96,16 @@ gradle --no-daemon lintDebug
 gradle --no-daemon :app:assembleDebug
 ```
 
-Полная локальная проверка alpha.8:
+Универсальная локальная проверка текущего release manifest:
 
 ```bash
-scripts/verify-alpha8-local.sh --clean
+scripts/verify-local.sh --clean
 ```
 
 Для Android runtime gates нужен уже запущенный Android 35 x86_64 emulator:
 
 ```bash
-scripts/verify-alpha8-local.sh --clean --device
+scripts/verify-local.sh --clean --device
 ```
 
 Native bridge собирается скриптом:
@@ -123,7 +123,8 @@ GitHub Actions выполняет изолированные gates:
 5. JNI lifecycle;
 6. TCP path;
 7. UDP path;
-8. DNS path.
+8. DNS path;
+9. lifecycle soak: два warm-up и 50 measured native TUN start/stop циклов с общим FD baseline и проверкой отклика Looper.
 
 Между сетевыми gates процесс приложения и VPN app-op сбрасываются, а instrumentation-результаты сохраняются отдельно.
 
@@ -149,4 +150,4 @@ GitHub Actions выполняет изолированные gates:
 
 ## Статус релиза
 
-`v0.3.0-alpha.8` публикуется только после полного Android CI на exact `main` commit. Отдельные version-specific publisher workflows больше не используются: release activation, provenance verification и идемпотентная публикация выполняются общим guarded workflow.
+`v0.3.0-alpha.9` публикуется только после полного Android CI на exact `main` commit. Отдельные version-specific publisher workflows больше не используются: release activation, provenance verification и идемпотентная публикация выполняются общим guarded workflow.

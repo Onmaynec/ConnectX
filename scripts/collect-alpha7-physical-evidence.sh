@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 
 ADB_BIN="${ADB_BIN:-adb}"
 GRADLE_BIN="${GRADLE_BIN:-gradle}"
-OUTPUT_DIR="${1:-physical-evidence-alpha8}"
+OUTPUT_DIR="${1:-physical-evidence-alpha9}"
 # Reject before doing any work, including symlinks and existing empty directories.
 if [[ -e "$OUTPUT_DIR" || -L "$OUTPUT_DIR" ]]; then
   echo "output directory already exists; choose a new path" >&2
@@ -75,7 +75,7 @@ test "$(sha256sum "$APK" | awk '{print $1}')" = "$APK_SHA256"
 (cd "$NATIVE_ROOT" && sha256sum --check metadata/SHA256SUMS.txt)
 
 cat > "$OUTPUT_DIR/DEVICE_EVIDENCE.txt" <<EOF
-ConnectX v0.3.0-alpha.8 — physical device evidence bundle
+ConnectX v0.3.0-alpha.9 — physical device evidence bundle
 schema_version=1
 source_commit=$SOURCE_COMMIT
 apk_sha256=$APK_SHA256

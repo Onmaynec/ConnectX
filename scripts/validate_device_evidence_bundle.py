@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a privacy-safe ConnectX alpha.7 physical-device readiness bundle."""
+"""Validate privacy-safe ConnectX physical-device readiness bundles."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import re
 import sys
 from pathlib import Path
 
-HEADER = "ConnectX v0.3.0-alpha.8 — physical device evidence bundle"
-LEGACY_HEADER = "ConnectX v0.3.0-alpha.7 — physical device evidence bundle"
+HEADER = "ConnectX v0.3.0-alpha.9 — physical device evidence bundle"
+LEGACY_HEADERS = ("ConnectX v0.3.0-alpha.7 — physical device evidence bundle",
+                  "ConnectX v0.3.0-alpha.8 — physical device evidence bundle")
 ALLOWED_KEYS = [
     "schema_version",
     "source_commit",
@@ -47,7 +48,7 @@ def validate(text: str) -> list[str]:
     if "\r" in text or "\x00" in text:
         errors.append("invalid-control-character")
     lines = text.splitlines()
-    if not lines or lines[0] not in (HEADER, LEGACY_HEADER):
+    if not lines or lines[0] not in (HEADER, *LEGACY_HEADERS):
         errors.append("invalid-header")
         return errors
     entries: dict[str, str] = {}

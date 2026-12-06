@@ -95,7 +95,7 @@ class NativeUdpProbeInstrumentedTest {
                 result.getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION).orEmpty(),
                 result.getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION)
                     .orEmpty()
-                    .startsWith("connectx-go-bridge/0.3.0-alpha.8"),
+                    .startsWith("connectx-go-bridge/0.3.0-alpha.9"),
             )
             assertTrue(
                 result.getLongExtra(TunnelContract.EXTRA_PROBE_LATENCY_MILLIS, 0L) >= 1L,
@@ -121,7 +121,7 @@ class NativeUdpProbeInstrumentedTest {
             assertTrue(trace.echoReceives >= 1L)
             assertTrue(trace.echoSends >= 1L)
             assertTrue(nativeFlowTrace.contains("udpFlows="))
-            assertFalse(NativeTunBridge.isRunning())
+            assertFalse(NativeTunBridge.hasSession())
         } finally {
             val stopIntent = Intent(context, ConnectXTunnelService::class.java).apply {
                 action = TunnelContract.ACTION_STOP

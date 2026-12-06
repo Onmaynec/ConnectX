@@ -8,8 +8,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -47,8 +45,7 @@ import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import kotlin.math.max
 
-class ConnectXTunnelService : VpnService() {
-    private val mainHandler = Handler(Looper.getMainLooper())
+class ConnectXTunnelService : CoordinatedVpnService() {
     private val secureRandom = SecureRandom()
 
     private var tunnelDescriptor: ParcelFileDescriptor? = null
@@ -78,12 +75,11 @@ class ConnectXTunnelService : VpnService() {
 
     private var requestSessionId: Long = 0L
 
-    @Synchronized
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun handleCommand(intent: Intent?) {
         val requestedId = intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L
         if (intent?.action == TunnelContract.ACTION_STOP) {
             if (requestedId != 0L && requestSessionId != 0L && requestedId != requestSessionId) {
-                return START_NOT_STICKY
+                return
             }
             if (requestSessionId == 0L) requestSessionId = requestedId
         } else {
@@ -98,36 +94,41 @@ class ConnectXTunnelService : VpnService() {
                     .ifBlank { TunnelContract.MODE_FOUNDATION },
             )
         }
-        return START_NOT_STICKY
+        return
     }
 
-    @Synchronized
-    override fun onRevoke() {
-        stopTunnelAndService()
-        super.onRevoke()
+    override fun showStartingNotification(intent: Intent?) {
+        promoteToForeground(
+            intent?.getStringExtra(TunnelContract.EXTRA_ENGINE_MODE).orEmpty().ifBlank { TunnelContract.MODE_FOUNDATION },
+            intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L,
+        )
     }
 
-    @Synchronized
-    override fun onDestroy() {
+    override fun rejectCommand(intent: Intent?, message: String) {
+        if (intent != null) requestSessionId = intent.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L)
+        publishStatus(status = TunnelContract.STATUS_ERROR, mode = intent?.getStringExtra(TunnelContract.EXTRA_ENGINE_MODE) ?: activeMode, error = message)
+    }
+
+    override fun stopSession() = stopTunnelAndService()
+
+    override fun destroySession() {
         closeTunnelResources()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        super.onDestroy()
     }
+
+    override fun ownsNativeSession(): Boolean = nativeTunSession != null
 
     private fun startTunnel(requestedMode: String) {
         val mode = validateMode(requestedMode)
-        promoteToForeground(mode)
 
         if (isModeAlreadyRunning(mode)) {
             publishStartedStatus()
             return
         }
 
-        if (hasActiveResources()) {
-            closeTunnelResources()
-        }
-
         try {
+            if (hasActiveResources()) {
+                closeTunnelResources()?.let { throw IllegalStateException("Не удалось остановить предыдущую сессию", it) }
+            }
             val tcpEchoPort = if (
                 mode == TunnelContract.MODE_NATIVE_TCP_PROBE ||
                 mode == TunnelContract.MODE_NATIVE_TLS_SPLIT_PROBE
@@ -181,8 +182,7 @@ class ConnectXTunnelService : VpnService() {
                 mode = mode,
                 error = buildFailureMessage(error, cleanupError),
             )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            finishLifecycle()
         }
     }
 
@@ -328,7 +328,7 @@ class ConnectXTunnelService : VpnService() {
         val thread = Thread(
             {
                 val result = runCatching { executeNativeTcpProbe(generation) }
-                mainHandler.post {
+                enqueueSession {
                     completeNativeTcpProbe(generation, result)
                 }
             },
@@ -398,7 +398,7 @@ class ConnectXTunnelService : VpnService() {
         val thread = Thread(
             {
                 val result = runCatching { executeNativeTlsSplitProbe(generation) }
-                mainHandler.post {
+                enqueueSession {
                     completeNativeTlsSplitProbe(generation, result)
                 }
             },
@@ -503,7 +503,7 @@ class ConnectXTunnelService : VpnService() {
         val thread = Thread(
             {
                 val result = runCatching { executeNativeUdpProbe(generation) }
-                mainHandler.post {
+                enqueueSession {
                     completeNativeUdpProbe(generation, result)
                 }
             },
@@ -671,8 +671,7 @@ class ConnectXTunnelService : VpnService() {
                 nativeVersion = completedVersion,
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     @Synchronized
@@ -709,8 +708,7 @@ class ConnectXTunnelService : VpnService() {
                 nativeVersion = completedVersion,
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     @Synchronized
@@ -745,8 +743,7 @@ class ConnectXTunnelService : VpnService() {
                 nativeVersion = completedVersion,
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     private fun stopTunnelAndService() {
@@ -764,12 +761,15 @@ class ConnectXTunnelService : VpnService() {
                 error = "Ресурсы остановлены с ошибкой: ${cleanupError.message ?: cleanupError::class.java.simpleName}",
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     /** Closes probe clients, native stack, Android TUN, relay, then echo endpoints. */
     private fun closeTunnelResources(): Throwable? {
+        val terminalError = if (nativeTunSession != null) {
+            runCatching { NativeTunBridge.terminalError() }.getOrNull()
+                ?.let { IllegalStateException(it) }
+        } else null
         var firstError: Throwable? = null
         probeGeneration += 1L
 
@@ -816,7 +816,7 @@ class ConnectXTunnelService : VpnService() {
 
         nativeVersion = null
         activeMode = TunnelContract.MODE_FOUNDATION
-        return normalizeCleanupError(firstError)
+        return recordCleanup(normalizeCleanupError(firstError)) ?: terminalError
     }
 
     /**
@@ -827,7 +827,7 @@ class ConnectXTunnelService : VpnService() {
      */
     private fun normalizeCleanupError(error: Throwable?): Throwable? {
         if (error == null || !error.hasNoSuchElementCause()) return error
-        val nativeStopped = runCatching { !NativeTunBridge.isRunning() }
+        val nativeStopped = runCatching { !NativeTunBridge.hasSession() }
             .getOrDefault(false)
         return if (nativeStopped) null else error
     }
@@ -855,8 +855,8 @@ class ConnectXTunnelService : VpnService() {
         }
     }
 
-    private fun promoteToForeground(mode: String) {
-        val notification = buildNotification(mode)
+    private fun promoteToForeground(mode: String, sessionId: Long) {
+        val notification = buildNotification(mode, sessionId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -869,14 +869,15 @@ class ConnectXTunnelService : VpnService() {
     }
 
     private fun updateForegroundNotification() {
+        if (!isCurrentCommand()) return
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, buildNotification(activeMode))
     }
 
-    private fun buildNotification(mode: String): Notification {
+    private fun buildNotification(mode: String, sessionId: Long = requestSessionId): Notification {
         val stopIntent = Intent(this, ConnectXTunnelService::class.java).apply {
             action = TunnelContract.ACTION_STOP
-            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, sessionId)
         }
         val stopPendingIntent = PendingIntent.getService(
             this,

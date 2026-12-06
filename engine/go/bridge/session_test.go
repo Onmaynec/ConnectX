@@ -17,8 +17,8 @@ func TestVersionContainsReleaseAndPinnedCommit(t *testing.T) {
 	t.Cleanup(func() { upstreamCommit = previous })
 
 	got := Version()
-	if !strings.HasPrefix(got, "connectx-go-bridge/0.3.0-alpha.8 upstream/") {
-		t.Fatalf("Version() = %q, expected alpha.8 release prefix", got)
+	if !strings.HasPrefix(got, "connectx-go-bridge/0.3.0-alpha.9 upstream/") {
+		t.Fatalf("Version() = %q, expected alpha.9 release prefix", got)
 	}
 	if !strings.Contains(got, "test-commit") {
 		t.Fatalf("Version() = %q, expected pinned commit", got)
@@ -181,4 +181,45 @@ func TestFailedTeardownRetainsOwnershipUntilSuccessfulRetry(t *testing.T) {
 	}); err != nil || IsRunning() {
 		t.Fatalf("successful retry did not release ownership: %v", err)
 	}
+}
+
+func TestTeardownTaskTimeoutKeepsSingleWorkItem(t *testing.T) {
+	unblock := make(chan struct{})
+	task := newTeardownTask(func() error { <-unblock; return nil })
+	started := time.Now()
+	if err := task.wait(30 * time.Millisecond); err == nil {
+		t.Fatal("blocked teardown did not time out")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("bounded wait took %s", elapsed)
+	}
+	close(unblock)
+	if err := task.wait(time.Second); err != nil {
+		t.Fatalf("same teardown did not complete: %v", err)
+	}
+}
+
+func TestTerminalSessionIsNotRunningButRetainsOwnership(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil { t.Fatal(err) }
+	code, err := Start(fds[0], 1500, "127.0.0.1", 1080, "test", "test")
+	if err != nil || code != CodeOK {
+		unix.Close(fds[1])
+		t.Fatalf("start: %d %v", code, err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	unix.Close(fds[1])
+	deadline := time.Now().Add(2 * time.Second)
+	for TerminalError() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if TerminalError() == nil || IsRunning() || !HasSession() {
+		t.Fatalf("failure status: terminal=%v running=%v ownership=%v", TerminalError(), IsRunning(), HasSession())
+	}
+	started := time.Now()
+	if err := Stop(); err != nil { t.Fatal(err) }
+	if HasSession() || IsRunning() || TerminalError() != nil {
+		t.Fatal("cleanup failed to relinquish ownership")
+	}
+	t.Logf("terminal teardown duration: %s", time.Since(started))
 }

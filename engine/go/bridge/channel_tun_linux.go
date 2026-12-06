@@ -5,6 +5,7 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"errors"
 	"strconv"
 	"sync"
 
@@ -37,6 +38,10 @@ type channelTun struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	once   sync.Once
+	failureOnce sync.Once
+	failureMu sync.Mutex
+	failure error
+	failed chan struct{}
 }
 
 func openChannelTun(fd int, mtu uint32) (device.Device, error) {
@@ -53,6 +58,7 @@ func openChannelTun(fd int, mtu uint32) (device.Device, error) {
 		fd:       fd,
 		ctx:      ctx,
 		cancel:   cancel,
+		failed: make(chan struct{}),
 	}
 	dev.wg.Add(2)
 	go dev.readTunLoop()
@@ -80,6 +86,25 @@ func (d *channelTun) Close() {
 	})
 }
 
+// Fail exactly once, with a payload-free reason. Cancellation wakes the peer
+// worker; the session supervisor owns detach and descriptor close.
+func (d *channelTun) fail(err error) {
+	if d.ctx.Err() != nil { return }
+	d.failureOnce.Do(func() {
+		d.failureMu.Lock()
+		d.failure = err
+		d.failureMu.Unlock()
+		close(d.failed)
+		d.cancel()
+	})
+}
+
+func (d *channelTun) terminalError() error {
+	d.failureMu.Lock()
+	defer d.failureMu.Unlock()
+	return d.failure
+}
+
 func (d *channelTun) readTunLoop() {
 	defer d.wg.Done()
 	packet := make([]byte, channelTunPacketBuffer)
@@ -96,11 +121,13 @@ func (d *channelTun) readTunLoop() {
 		}
 		if err != nil || ready == 0 {
 			if err != nil {
+				d.fail(fmt.Errorf("TUN_READ_POLL: %w", err))
 				return
 			}
 			continue
 		}
 		if pollFDs[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			d.fail(errors.New("TUN_READ_DESCRIPTOR"))
 			return
 		}
 		if pollFDs[0].Revents&unix.POLLIN == 0 {
@@ -112,6 +139,11 @@ func (d *channelTun) readTunLoop() {
 			continue
 		}
 		if readErr != nil || n <= 0 {
+			if readErr != nil {
+				d.fail(fmt.Errorf("TUN_READ: %w", readErr))
+			} else {
+				d.fail(errors.New("TUN_READ_EOF"))
+			}
 			return
 		}
 		protocol, ok := networkProtocolForPacket(packet[:n])
@@ -137,12 +169,16 @@ func (d *channelTun) writeTunLoop() {
 			}
 			continue
 		}
-		err := d.writePacket(pkt)
+		err := d.writePacketAndReport(pkt)
 		pkt.DecRef()
-		if err != nil {
-			return
-		}
+		if err != nil { return }
 	}
+}
+
+func (d *channelTun) writePacketAndReport(pkt *stack.PacketBuffer) error {
+	err := d.writePacket(pkt)
+	if err != nil { d.fail(fmt.Errorf("TUN_WRITE: %w", err)) }
+	return err
 }
 
 func (d *channelTun) writePacket(pkt *stack.PacketBuffer) error {
@@ -163,11 +199,14 @@ func (d *channelTun) writePacket(pkt *stack.PacketBuffer) error {
 		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
 			pollFDs[0].Revents = 0
 			ready, pollErr := unix.Poll(pollFDs, channelTunPollMillis)
-			if pollErr == unix.EINTR || ready == 0 {
+			if pollErr == unix.EINTR {
 				continue
 			}
 			if pollErr != nil {
 				return pollErr
+			}
+			if ready == 0 {
+				continue
 			}
 			if pollFDs[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
 				return fmt.Errorf("TUN descriptor became unavailable while writing")
@@ -177,8 +216,8 @@ func (d *channelTun) writePacket(pkt *stack.PacketBuffer) error {
 		if err != nil {
 			return err
 		}
-		if n <= 0 {
-			return fmt.Errorf("TUN write made no progress")
+		if n != len(data)-written {
+			return errors.New("short TUN packet write")
 		}
 		written += n
 	}
