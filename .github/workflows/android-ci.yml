@@ -300,6 +300,9 @@ jobs:
           run_app_gate \
             dns \
             dev.connectx.app.NativeDnsProbeInstrumentedTest
+          run_app_gate \
+            lifecycle-soak \
+            dev.connectx.app.NativeLifecycleSoakInstrumentedTest
 
       - name: Collect emulator diagnostics
         if: always()

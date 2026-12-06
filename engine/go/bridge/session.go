@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -29,7 +30,7 @@ const (
 	CodeStackInit      = 5
 )
 
-const bridgeReleaseVersion = "0.3.0-alpha.8"
+const bridgeReleaseVersion = "0.3.0-alpha.9"
 
 var upstreamCommit = "unknown"
 
@@ -46,9 +47,13 @@ type Session struct {
 	nicID  tcpip.NICID
 	tunnel *tunnel.Tunnel
 	flows  *flowTracker
-	// Protected by stateMu; retry only the drain after a partial stop.
+	// The task is installed under stateMu. Only the teardown goroutine
+	// writes structural state; task completion publishes its result.
 	teardownStarted bool
-	detachError     error
+	detachError error
+	task *teardownTask
+	monitorDone chan struct{}
+	monitorOnce sync.Once
 }
 
 type countingTransportHandler struct {
@@ -189,6 +194,11 @@ func Start(
 		nicID:  nicID,
 		tunnel: transport,
 		flows:  flows,
+		monitorDone: make(chan struct{}),
+	}
+	session := active
+	if channelDevice, ok := dev.(*channelTun); ok {
+		go session.watchFailure(channelDevice)
 	}
 	return CodeOK, nil
 }
@@ -225,7 +235,67 @@ func stopActiveSession(teardown func(*Session) error) error {
 	return nil
 }
 
+const teardownDeadline = 8 * time.Second
+
+type teardownTask struct {
+	done chan struct{}
+	err error
+}
+
+func newTeardownTask(work func() error) *teardownTask {
+	task := &teardownTask{done: make(chan struct{})}
+	go func() {
+		task.err = work()
+		close(task.done)
+	}()
+	return task
+}
+
+func (task *teardownTask) wait(timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-task.done:
+		return task.err
+	case <-timer.C:
+		return errors.New("native teardown deadline exceeded; session quarantined")
+	}
+}
+
+// stateMu is held only by the caller launching/waiting for a task. A timed-out
+// task retains ownership and cannot be overlapped by a new Start or Stop.
+func (session *Session) ensureTeardown() *teardownTask {
+	if session.task != nil {
+		select {
+		case <-session.task.done:
+			if session.task.err == nil { return session.task }
+			// Completed failure: retry drain only, never duplicate detach.
+		default:
+			return session.task
+		}
+	}
+	if session.monitorDone != nil {
+		session.monitorOnce.Do(func() { close(session.monitorDone) })
+	}
+	session.task = newTeardownTask(session.teardown)
+	return session.task
+}
+
+func (session *Session) watchFailure(dev *channelTun) {
+	select {
+	case <-dev.failed:
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if active == session { session.ensureTeardown() }
+	case <-session.monitorDone:
+	}
+}
+
 func (session *Session) stop() error {
+	return session.ensureTeardown().wait(teardownDeadline)
+}
+
+func (session *Session) teardown() error {
 	if !session.teardownStarted {
 		session.teardownStarted = true
 		// Interrupt workers before removing the NIC; do not close the descriptor
@@ -251,8 +321,28 @@ func (session *Session) stop() error {
 	return session.detachError
 }
 
-func IsRunning() bool {
+// HasSession is the ownership postcondition (including failed/quarantined runs).
+func HasSession() bool {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	return active != nil
+}
+
+func terminalErrorLocked() error {
+	if active != nil {
+		if dev, ok := active.device.(*channelTun); ok { return dev.terminalError() }
+	}
+	return nil
+}
+
+func TerminalError() error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	return terminalErrorLocked()
+}
+
+func IsRunning() bool {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	return active != nil && active.task == nil && terminalErrorLocked() == nil
 }

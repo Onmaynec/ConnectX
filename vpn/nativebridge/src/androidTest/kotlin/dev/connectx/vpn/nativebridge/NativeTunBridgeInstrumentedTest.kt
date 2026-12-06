@@ -1,5 +1,7 @@
 package dev.connectx.vpn.nativebridge
 
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,10 +20,12 @@ class NativeTunBridgeInstrumentedTest {
 
         repeat(2) {
             val report = NativeTunBridge.runtimeSmokeTest().getOrThrow()
+            assertFalse(NativeTunBridge.hasSession())
+            assertEquals(null, NativeTunBridge.terminalError())
 
             assertTrue(
                 report.version,
-                report.version.startsWith("connectx-go-bridge/0.3.0-alpha.8"),
+                report.version.startsWith("connectx-go-bridge/0.3.0-alpha.9"),
             )
             assertTrue(
                 report.version,
@@ -40,6 +44,31 @@ class NativeTunBridgeInstrumentedTest {
             assertEquals(NativeTunBridge.CODE_OK, report.stopCode)
             assertFalse(report.runningAfterStop)
             assertFalse(NativeTunBridge.isRunning())
+        }
+    }
+
+    @Test
+    fun terminalWorkerFailureThroughJniKeepsOwnershipUntilStop() {
+        val pair = ParcelFileDescriptor.createSocketPair()
+        val session = NativeTunSession()
+        try {
+            session.start(pair[0], 1500, "127.0.0.1", 1080, "test", "test")
+            assertTrue(NativeTunBridge.hasSession())
+            pair[1].close()
+            val deadline = SystemClock.elapsedRealtime() + 3000
+            while (NativeTunBridge.terminalError() == null && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(25)
+            }
+            assertTrue(NativeTunBridge.terminalError().orEmpty().startsWith("TUN_READ"))
+            assertFalse(NativeTunBridge.isRunning())
+            assertTrue(NativeTunBridge.hasSession())
+            session.close()
+            assertFalse(NativeTunBridge.hasSession())
+            assertEquals(null, NativeTunBridge.terminalError())
+        } finally {
+            runCatching { session.close() }
+            runCatching { pair[0].close() }
+            runCatching { pair[1].close() }
         }
     }
 }

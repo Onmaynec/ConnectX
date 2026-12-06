@@ -136,10 +136,13 @@ class SessionSafetyInstrumentedTest {
             ContextCompat.startForegroundService(context, evidence(TunnelContract.ACTION_START, 101L, port))
             context.startService(evidence(TunnelContract.ACTION_STOP, 101L, port))
             await(101L, TunnelContract.STATUS_STOPPED)
-            assertFalse(NativeTunBridge.isRunning())
+            assertFalse(NativeTunBridge.hasSession())
 
             ContextCompat.startForegroundService(context, foundation(TunnelContract.ACTION_START, 102L))
             await(102L, TunnelContract.STATUS_STARTED)
+            // The coordinator rejects a different service while foundation owns the TUN.
+            ContextCompat.startForegroundService(context, evidence(TunnelContract.ACTION_START, 103L, port))
+            await(103L, TunnelContract.STATUS_ERROR)
             // A stop intent for an old ID must not stop the current session.
             context.startService(foundation(TunnelContract.ACTION_STOP, 101L))
             val late = statuses.poll(500, TimeUnit.MILLISECONDS)
@@ -149,7 +152,7 @@ class SessionSafetyInstrumentedTest {
             )
             context.startService(foundation(TunnelContract.ACTION_STOP, 102L))
             await(102L, TunnelContract.STATUS_STOPPED)
-            assertFalse(NativeTunBridge.isRunning())
+            assertFalse(NativeTunBridge.hasSession())
         } finally {
             runCatching { context.startService(foundation(TunnelContract.ACTION_STOP, 102L)) }
             runCatching { context.startService(evidence(TunnelContract.ACTION_STOP, 101L, responder.port().coerceAtLeast(1))) }

@@ -85,7 +85,7 @@ class ExternalTlsEvidenceInstrumentedTest {
                     expectMeasuredFd = sessionIndex > 0,
                 )
                 measuredFdDelta?.let(measuredFdDeltas::add)
-                assertFalse(NativeTunBridge.isRunning())
+                assertFalse(NativeTunBridge.hasSession())
             }
 
             assertEquals(
