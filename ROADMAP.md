@@ -34,6 +34,10 @@ ConnectX не выполняет MITM, не устанавливает поль�
 
 ## 4. Версии
 
+### v0.3.0-alpha.9 — Lifecycle & Resource Management
+
+Сериализованный владелец VPN-сессии, worker teardown с deadline и health propagation, 50-cycle накопительный FD gate. [Scope и ограничения](docs/roadmap/alpha9-scope.md). Не расширять маршрутизацию до готовности passthrough. Физическое устройство, battery, ViewModel и governance остаются отдельными проверяемыми задачами.
+
 ### v0.3.0-alpha.8 — Reliability & Safety
 
 Патч над alpha.7: lifecycle, отмена и устаревшие статусы, безопасность collector, строгий release/evidence validation, семантика TLS Alert. [Scope и критерии](docs/roadmap/alpha8-scope.md). Не расширяет TUN route и не заменяет проверку физического устройства. Дальнейшие задачи отслеживаются в Issues #97, #101–#113.

@@ -8,8 +8,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -42,8 +40,7 @@ import kotlin.math.max
  * It never installs a default route, never forwards to an external resolver,
  * and accepts only the exact TEST-NET DNS endpoint used by the probe.
  */
-class ConnectXDnsProbeService : VpnService() {
-    private val mainHandler = Handler(Looper.getMainLooper())
+class ConnectXDnsProbeService : CoordinatedVpnService() {
     private val secureRandom = SecureRandom()
 
     private var tunnelDescriptor: ParcelFileDescriptor? = null
@@ -67,12 +64,11 @@ class ConnectXDnsProbeService : VpnService() {
 
     private var requestSessionId: Long = 0L
 
-    @Synchronized
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun handleCommand(intent: Intent?) {
         val requestedId = intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L
         if (intent?.action == TunnelContract.ACTION_STOP) {
             if (requestedId != 0L && requestSessionId != 0L && requestedId != requestSessionId) {
-                return START_NOT_STICKY
+                return
             }
             if (requestSessionId == 0L) requestSessionId = requestedId
         } else {
@@ -82,29 +78,31 @@ class ConnectXDnsProbeService : VpnService() {
             TunnelContract.ACTION_STOP -> stopProbeAndService()
             TunnelContract.ACTION_START, null -> startProbe()
         }
-        return START_NOT_STICKY
+        return
     }
 
-    @Synchronized
-    override fun onRevoke() {
-        stopProbeAndService()
-        super.onRevoke()
+    override fun showStartingNotification(intent: Intent?) {
+        promoteToForeground(intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L)
     }
 
-    @Synchronized
-    override fun onDestroy() {
+    override fun rejectCommand(intent: Intent?, message: String) {
+        if (intent != null) requestSessionId = intent.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L)
+        publishStatus(status = TunnelContract.STATUS_ERROR, error = message)
+    }
+
+    override fun stopSession() = stopProbeAndService()
+
+    override fun destroySession() {
         closeResources()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        super.onDestroy()
     }
+
+    override fun ownsNativeSession(): Boolean = nativeSession != null
 
     private fun startProbe() {
-        promoteToForeground()
-        if (hasActiveResources()) {
-            closeResources()
-        }
-
         try {
+            if (hasActiveResources()) {
+                closeResources()?.let { throw IllegalStateException("Не удалось остановить предыдущую сессию", it) }
+            }
             val responder = LoopbackDnsProbeServer()
             val responderPort = responder.start()
             check(responderPort in 1..65535) {
@@ -176,8 +174,7 @@ class ConnectXDnsProbeService : VpnService() {
                 status = TunnelContract.STATUS_ERROR,
                 error = buildFailureMessage(error, cleanupError),
             )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            finishLifecycle()
         }
     }
 
@@ -196,7 +193,7 @@ class ConnectXDnsProbeService : VpnService() {
         val thread = Thread(
             {
                 val outcome = runCatching { executeProbe(probeGeneration) }
-                mainHandler.post {
+                enqueueSession {
                     completeProbe(probeGeneration, outcome)
                 }
             },
@@ -362,8 +359,7 @@ class ConnectXDnsProbeService : VpnService() {
                 error = buildFailureMessage(primary, cleanupError),
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     private fun stopProbeAndService() {
@@ -377,12 +373,15 @@ class ConnectXDnsProbeService : VpnService() {
                     (cleanupError.message ?: cleanupError::class.java.simpleName),
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     /** Closes client socket, native stack, TUN, relay, then DNS responder. */
     private fun closeResources(): Throwable? {
+        val terminalError = if (nativeSession != null) {
+            runCatching { NativeTunBridge.terminalError() }.getOrNull()
+                ?.let { IllegalStateException(it) }
+        } else null
         var firstError: Throwable? = null
         generation += 1L
 
@@ -390,6 +389,7 @@ class ConnectXDnsProbeService : VpnService() {
         probeSocket = null
         runCatching { socket?.close() }
             .onFailure { error -> firstError = error }
+        probeThread?.interrupt()
         probeThread = null
 
         val session = nativeSession
@@ -413,7 +413,7 @@ class ConnectXDnsProbeService : VpnService() {
             .onFailure { error -> if (firstError == null) firstError = error }
 
         nativeVersion = null
-        return firstError
+        return recordCleanup(firstError) ?: terminalError
     }
 
     private fun hasActiveResources(): Boolean =
@@ -451,8 +451,8 @@ class ConnectXDnsProbeService : VpnService() {
         sendBroadcast(intent)
     }
 
-    private fun promoteToForeground() {
-        val notification = buildNotification()
+    private fun promoteToForeground(sessionId: Long) {
+        val notification = buildNotification(sessionId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -464,10 +464,10 @@ class ConnectXDnsProbeService : VpnService() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(sessionId: Long): Notification {
         val stopIntent = Intent(this, ConnectXDnsProbeService::class.java).apply {
             action = TunnelContract.ACTION_STOP
-            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, sessionId)
         }
         val stopPendingIntent = PendingIntent.getService(
             this,

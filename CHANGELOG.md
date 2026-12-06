@@ -10,6 +10,24 @@ All notable changes to ConnectX are documented in this file.
 - Execute the alpha.7 kit on a physical arm64 device and attach its validated bundle.
 - First strategy verified on a reproducible restricted network.
 
+## [0.3.0-alpha.9]
+
+### Исправлено
+
+- Единый process-wide владелец VPN-сессии; Android callbacks передают resource lifecycle и teardown в последовательный worker (#102).
+- Stale start ID не может остановить новый запуск; конфликтующий сервис не создаёт второй TUN.
+- TUN reader/writer сообщают terminal error, отменяют sibling worker; supervisor запускает teardown, не освобождая владение преждевременно (#97).
+- Native Stop ожидает до 8 секунд, не дублирует ещё работающий teardown и сохраняет карантин при timeout.
+- JNI разделяет running health и ownership: `isRunning()`, `hasSession()`, `terminalError()`.
+- Новый 50-cycle emulator soak с накопительным FD baseline, heartbeat Looper, процессными метриками (#104, часть критериев).
+- Универсальный локальный verifier, русскоязычные инструкции по участию и безопасности (#111, часть критериев).
+
+### Ограничения
+
+- TEST-NET-only; обычный пользовательский трафик не перехватывается.
+- Версия приложения `0.3.0-alpha.9`, versionCode `16`.
+- Системный revoke, physical ARM64, полные battery/load измерения, UI-рефакторинг и branch governance требуют отдельных подтверждений.
+
 ## [0.3.0-alpha.8]
 
 ### Fixed

@@ -162,7 +162,7 @@ class StrategyEvaluationInstrumentedTest {
                     EXPECTED_CONNECTIONS,
             )
             assertTrue(nativeTrace.contains("tcpFlows="))
-            assertFalse(NativeTunBridge.isRunning())
+            assertFalse(NativeTunBridge.hasSession())
 
             // A duplicated STOP after the completed service has already torn
             // down must not convert LAB_APPROVED into a synthetic cooldown.
@@ -194,7 +194,7 @@ class StrategyEvaluationInstrumentedTest {
                 awaitStatus(statuses, TunnelContract.STATUS_STOPPED)
                     .getStringExtra(TunnelContract.EXTRA_STATUS),
             )
-            assertFalse(NativeTunBridge.isRunning())
+            assertFalse(NativeTunBridge.hasSession())
         } finally {
             runCatching {
                 context.startService(

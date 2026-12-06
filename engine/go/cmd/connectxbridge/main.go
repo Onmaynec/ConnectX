@@ -5,15 +5,15 @@ package main
 #include <stdlib.h>
 
 static jstring connectxNewString(JNIEnv* env, const char* value) {
-    return (*env)->NewStringUTF(env, value);
+	return (*env)->NewStringUTF(env, value);
 }
 
 static const char* connectxGetString(JNIEnv* env, jstring value) {
-    return (*env)->GetStringUTFChars(env, value, NULL);
+	return (*env)->GetStringUTFChars(env, value, NULL);
 }
 
 static void connectxReleaseString(JNIEnv* env, jstring value, const char* chars) {
-    (*env)->ReleaseStringUTFChars(env, value, chars);
+	(*env)->ReleaseStringUTFChars(env, value, chars);
 }
 */
 import "C"
@@ -128,7 +128,30 @@ func Java_dev_connectx_vpn_nativebridge_NativeTunBridge_nativeLastError(
 	clazz C.jclass,
 ) C.jstring {
 	_ = clazz
-	return newJavaString(env, getLastError())
+	if last := getLastError(); last != "" {
+		return newJavaString(env, last)
+	}
+	if err := bridge.TerminalError(); err != nil {
+		return newJavaString(env, err.Error())
+	}
+	return newJavaString(env, "")
+}
+
+//export Java_dev_connectx_vpn_nativebridge_NativeTunBridge_nativeHasSession
+func Java_dev_connectx_vpn_nativebridge_NativeTunBridge_nativeHasSession(env *C.JNIEnv, clazz C.jclass) C.jboolean {
+	_ = env
+	_ = clazz
+	if bridge.HasSession() { return C.jboolean(1) }
+	return C.jboolean(0)
+}
+
+//export Java_dev_connectx_vpn_nativebridge_NativeTunBridge_nativeTerminalError
+func Java_dev_connectx_vpn_nativebridge_NativeTunBridge_nativeTerminalError(env *C.JNIEnv, clazz C.jclass) C.jstring {
+	_ = clazz
+	if err := bridge.TerminalError(); err != nil {
+		return newJavaString(env, err.Error())
+	}
+	return newJavaString(env, "")
 }
 
 //export Java_dev_connectx_vpn_nativebridge_NativeTunBridge_nativeTransportDiagnostics

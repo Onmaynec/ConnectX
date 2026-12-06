@@ -14,7 +14,7 @@ class ExternalTlsEvidenceReportTest {
     fun reportSchemaV3ContainsOnlyBroadEnvironmentAndBoundedFdEvidence() {
         val report = buildRedactedEvidenceReport(sampleData())
 
-        assertTrue(report.contains("ConnectX v0.3.0-alpha.8"))
+        assertTrue(report.contains("ConnectX v0.3.0-alpha.9"))
         assertTrue(report.contains("schema_version=3"))
         assertTrue(report.contains("evidence_class=TLS_RESPONSE_ONLY"))
         assertTrue(report.contains("confidence=LOW"))

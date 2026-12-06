@@ -71,7 +71,7 @@ import kotlin.math.max
  * The service sends one locally generated ClientHello per phase and reads only
  * a five-byte TLS record header. It never sends HTTP or decrypts HTTPS content.
  */
-class ConnectXExternalTlsEvidenceService : VpnService() {
+class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var tunnelDescriptor: ParcelFileDescriptor? = null
@@ -101,12 +101,11 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
 
     private var requestSessionId: Long = 0L
 
-    @Synchronized
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun handleCommand(intent: Intent?) {
         val requestedId = intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L
         if (intent?.action == TunnelContract.ACTION_STOP) {
             if (requestedId != 0L && requestSessionId != 0L && requestedId != requestSessionId) {
-                return START_NOT_STICKY
+                return
             }
             if (requestSessionId == 0L) requestSessionId = requestedId
         } else {
@@ -133,31 +132,33 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
                 ),
             )
         }
-        return START_NOT_STICKY
+        return
     }
 
-    @Synchronized
-    override fun onRevoke() {
-        stopEvidenceAndService()
-        super.onRevoke()
+    override fun showStartingNotification(intent: Intent?) {
+        promoteToForeground(intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L)
     }
 
-    @Synchronized
-    override fun onDestroy() {
+    override fun rejectCommand(intent: Intent?, message: String) {
+        if (intent != null) requestSessionId = intent.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L)
+        publishStatus(status = TunnelContract.STATUS_ERROR, error = message)
+    }
+
+    override fun stopSession() = stopEvidenceAndService()
+
+    override fun destroySession() {
         closeResources()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        super.onDestroy()
     }
+
+    override fun ownsNativeSession(): Boolean = nativeSession != null
 
     private fun startEvidence(request: EvidenceRequest) {
-        promoteToForeground()
         if (hasActiveResources()) {
             if (gateGeneration != null) enterCooldownAfterFailure()
             val cleanupError = closeResources()
             if (cleanupError != null) {
                 publishStatus(status = TunnelContract.STATUS_ERROR, error = "Не удалось остановить предыдущую сессию")
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                finishLifecycle()
                 return
             }
         }
@@ -173,7 +174,7 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
                         request = request,
                     )
                 }
-                mainHandler.post {
+                enqueueSession {
                     completeEvidence(evidenceGeneration, outcome)
                 }
             },
@@ -399,7 +400,7 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
     }
 
     private fun establishTestTunnel(): ParcelFileDescriptor = Builder()
-        .setSession("ConnectX v0.3 alpha.8 TLS evidence")
+        .setSession("ConnectX v0.3 alpha.9 TLS evidence")
         .setMtu(DEFAULT_MTU)
         .addAddress(LOCAL_TUN_ADDRESS, LOCAL_TUN_PREFIX)
         .addRoute(TEST_ROUTE, TEST_ROUTE_PREFIX)
@@ -683,8 +684,7 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
         val result = outcome.getOrNull()
         if (result != null && cleanupError == null) {
             val statusContext = applicationContext
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            finishLifecycle()
             mainHandler.postDelayed(
                 {
                     if (PROCESS_EPOCH.get() != completedEpoch) return@postDelayed
@@ -732,8 +732,7 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
             nativeVersion = completedVersion,
             error = buildFailureMessage(primary, cleanupError),
         )
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     private fun stopEvidenceAndService() {
@@ -750,8 +749,7 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
                     (cleanupError.message ?: cleanupError::class.java.simpleName),
             )
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finishLifecycle()
     }
 
     private fun enterCooldownAfterFailure() {
@@ -774,6 +772,10 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
     }
 
     private fun closeResources(): Throwable? {
+        val terminalError = if (nativeSession != null) {
+            runCatching { NativeTunBridge.terminalError() }.getOrNull()
+                ?.let { IllegalStateException(it) }
+        } else null
         var firstError: Throwable? = null
         generation += 1L
 
@@ -806,7 +808,7 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
         nativeVersion = null
         evidenceFdBefore = null
         evidenceFdKindsBefore = null
-        return firstError
+        return recordCleanup(firstError) ?: terminalError
     }
 
     private fun awaitStablePostTeardownFdSnapshot(
@@ -1008,8 +1010,8 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
         context.sendBroadcast(intent)
     }
 
-    private fun promoteToForeground() {
-        val notification = buildNotification()
+    private fun promoteToForeground(sessionId: Long) {
+        val notification = buildNotification(sessionId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -1021,10 +1023,10 @@ class ConnectXExternalTlsEvidenceService : VpnService() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(sessionId: Long): Notification {
         val stopIntent = Intent(this, ConnectXExternalTlsEvidenceService::class.java).apply {
             action = TunnelContract.ACTION_STOP
-            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, sessionId)
         }
         val stopPendingIntent = PendingIntent.getService(
             this,

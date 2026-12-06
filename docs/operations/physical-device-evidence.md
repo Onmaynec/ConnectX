@@ -2,7 +2,7 @@
 
 ## Назначение
 
-Alpha.7 ввела, а alpha.8 усиливает воспроизводимую проверку native lifecycle на физическом Android arm64-устройстве. Комплект не заявляет работающий обход и не заменяет ручную проверку в реальной ограниченной сети.
+Alpha.7 ввела, alpha.8 и alpha.9 усиливают воспроизводимую проверку native lifecycle на физическом Android arm64-устройстве. Комплект не заявляет работающий обход и не заменяет ручную проверку в реальной ограниченной сети.
 
 ## Что проверяет collector
 
@@ -48,11 +48,11 @@ scripts/collect-alpha7-physical-evidence.sh
 
 Имя collector сохранено для совместимости. Используйте чистое tracked дерево и native build того же commit. Выходной каталог должен отсутствовать; существующие каталоги и symlinks никогда не удаляются. SHA-256 native payload проверяется до и после тестов, APK — до и после instrumentation. Эти проверки подтверждают согласованность локального артефакта, но не являются криптографической аттестацией устройства.
 
-Результат находится в `physical-evidence-alpha8/DEVICE_EVIDENCE.txt`. Перед передачей файл повторно проверяется:
+Результат находится в `physical-evidence-alpha9/DEVICE_EVIDENCE.txt`. Перед передачей файл повторно проверяется:
 
 ```bash
 python3 scripts/validate_device_evidence_bundle.py \
-  physical-evidence-alpha8/DEVICE_EVIDENCE.txt
+  physical-evidence-alpha9/DEVICE_EVIDENCE.txt
 ```
 
 ## Обязательная ручная restricted-network серия
@@ -65,3 +65,15 @@ python3 scripts/validate_device_evidence_bundle.py \
 2. schema v3 report, где restricted baseline воспроизводится после recovery, а strategy phase имеет устойчивый quorum.
 
 Положительный результат относится только к выбранной цели, устройству и сети. Он не является универсальной гарантией обхода.
+
+
+## Длительная проверка alpha.9
+
+Для дополнительного подтверждения #104 выполните на одном физическом ARM64 устройстве:
+
+```bash
+gradle --no-daemon :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=dev.connectx.app.NativeLifecycleSoakInstrumentedTest
+```
+
+Тест изолирует TEST-NET native lifecycle; два warm-up и 50 измерений. Общий FD baseline формируется после второго warm-up. Метрики CPU, PSS, Java heap, потоков и p95/p99 STOP выводятся агрегатно в logcat с тегом ConnectXLifecycleSoak. Не публикуйте полный logcat/идентификаторы устройства. Это не battery benchmark и не проверка передачи всего пользовательского трафика.
