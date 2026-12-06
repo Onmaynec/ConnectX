@@ -91,7 +91,7 @@ class NativeDnsProbeInstrumentedTest {
                 result.getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION).orEmpty(),
                 result.getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION)
                     .orEmpty()
-                    .startsWith("connectx-go-bridge/0.3.0-alpha.7"),
+                    .startsWith("connectx-go-bridge/0.3.0-alpha.8"),
             )
             assertTrue(
                 result.getLongExtra(TunnelContract.EXTRA_PROBE_LATENCY_MILLIS, 0L) >= 1L,

@@ -8,6 +8,7 @@ import dev.connectx.strategy.api.ExternalTlsEvidenceEnvironment
 import dev.connectx.strategy.api.ExternalTlsEvidenceEnvironmentPolicy
 import dev.connectx.strategy.api.ExternalTlsEvidenceFdSample
 import dev.connectx.strategy.api.ExternalTlsEvidenceFdStatus
+import dev.connectx.strategy.api.TlsRecordKind
 import dev.connectx.strategy.api.ExternalTlsEvidenceSampleSummary
 import java.security.MessageDigest
 
@@ -205,6 +206,9 @@ private fun ExternalTlsEvidenceReportData.toSampleSummary() =
         recoveryFailures = recoveryFailures,
         decision = decision,
         reason = reason,
+        baselineRecordKind = TlsRecordKind.entries.firstOrNull { it.name == baselineRecordKind },
+        strategyRecordKind = TlsRecordKind.entries.firstOrNull { it.name == strategyRecordKind },
+        recoveryRecordKind = TlsRecordKind.entries.firstOrNull { it.name == recoveryRecordKind },
     )
 
 private fun buildReportId(
@@ -216,7 +220,7 @@ private fun buildReportId(
 ): String {
     val canonical = listOf(
         "schema=3",
-        "version=0.3.0-alpha.7",
+        "version=0.3.0-alpha.8",
         "preset=${data.presetId}",
         "port=${data.targetPort ?: 443}",
         "device_class=${data.environment.deviceClass.name}",
@@ -260,7 +264,7 @@ private fun phaseReport(
 ).joinToString(",")
 
 private const val REPORT_HEADER =
-    "ConnectX v0.3.0-alpha.7 — TLS strategy evidence report"
+    "ConnectX v0.3.0-alpha.8 — TLS strategy evidence report"
 private const val MAX_REPORT_CHARS = 4_096
 private const val REPORT_ID_BYTES = 12
 

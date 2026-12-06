@@ -85,6 +85,11 @@ fi
 
 git diff --exit-code -- go.mod go.sum
 
+SOURCE_COMMIT="$(git rev-parse HEAD)"
+if ! git diff --quiet HEAD --; then
+  SOURCE_COMMIT=DIRTY
+fi
+
 rm -rf "$OUTPUT_ROOT"
 mkdir -p "$OUTPUT_ROOT/jniLibs" "$OUTPUT_ROOT/include" "$OUTPUT_ROOT/metadata"
 
@@ -126,7 +131,13 @@ find "$OUTPUT_ROOT/jniLibs" -name '*.h' -delete
 cp go.mod "$OUTPUT_ROOT/metadata/go.mod"
 cp go.sum "$OUTPUT_ROOT/metadata/go.sum"
 
+
+if [[ "$(git rev-parse HEAD)" != "$SOURCE_COMMIT" ]] || ! git diff --quiet HEAD --; then
+  SOURCE_COMMIT=DIRTY
+fi
+
 cat > "$OUTPUT_ROOT/metadata/build.txt" <<META
+source_commit=$SOURCE_COMMIT
 upstream_repository=$UPSTREAM_REPOSITORY
 upstream_version=$UPSTREAM_VERSION
 upstream_commit=$UPSTREAM_COMMIT

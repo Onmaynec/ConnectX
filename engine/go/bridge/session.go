@@ -29,7 +29,7 @@ const (
 	CodeStackInit      = 5
 )
 
-const bridgeReleaseVersion = "0.3.0-alpha.7"
+const bridgeReleaseVersion = "0.3.0-alpha.8"
 
 var upstreamCommit = "unknown"
 
@@ -46,6 +46,9 @@ type Session struct {
 	nicID  tcpip.NICID
 	tunnel *tunnel.Tunnel
 	flows  *flowTracker
+	// Protected by stateMu; retry only the drain after a partial stop.
+	teardownStarted bool
+	detachError     error
 }
 
 type countingTransportHandler struct {
@@ -200,38 +203,44 @@ func singleNICID(nics map[tcpip.NICID]stack.NICInfo) (tcpip.NICID, error) {
 	panic("unreachable: one-entry NIC map had no key")
 }
 
+// Stop serializes teardown with Start and other Stop callers. A failed drain
+// keeps ownership of the session; a subsequent Stop can retry it rather than
+// allowing a second stack to share global state with unfinished workers.
 func Stop() error {
-	stateMu.Lock()
-	session := active
-	active = nil
-	stateMu.Unlock()
+	return stopActiveSession(func(session *Session) error {
+		return session.stop()
+	})
+}
 
-	if session == nil {
+func stopActiveSession(teardown func(*Session) error) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	if active == nil {
 		return nil
 	}
-
-	// Stop both proxy-side and gVisor-origin work first. The origin wrappers are
-	// deliberately retained in the tracker until tun2socks reaches the final
-	// deferred originConn.Close(), so an empty tracker now means the complete
-	// tunnel handler has exited rather than only its remote socket being closed.
-	session.flows.requestCloseAll()
-	var detachError error
-	if session.stack.HasNIC(session.nicID) {
-		if err := session.stack.RemoveNIC(session.nicID); err != nil {
-			detachError = fmt.Errorf("detach gVisor NIC %d: %s", session.nicID, err)
-		}
+	if err := teardown(active); err != nil {
+		return err
 	}
+	active = nil
+	return nil
+}
 
-	// channelTun cancellation stops both bounded workers before the numeric TUN
-	// descriptor is closed, preventing FD reuse races during teardown.
-	session.device.Close()
-	session.stack.Close()
-	session.stack.Wait()
-
-	// No new flow can be emitted after NIC detach. Cancel the upstream
-	// dispatcher, interrupt anything that raced with the first shutdown request,
-	// and require both origin and remote wrappers to observe their final Close.
-	session.tunnel.Close()
+func (session *Session) stop() error {
+	if !session.teardownStarted {
+		session.teardownStarted = true
+		// Interrupt workers before removing the NIC; do not close the descriptor
+		// until the endpoint has detached and its two workers have exited.
+		session.flows.requestCloseAll()
+		if session.stack.HasNIC(session.nicID) {
+			if err := session.stack.RemoveNIC(session.nicID); err != nil {
+				session.detachError = fmt.Errorf("detach gVisor NIC %d: %s", session.nicID, err)
+			}
+		}
+		session.device.Close()
+		session.stack.Close()
+		session.stack.Wait()
+		session.tunnel.Close()
+	}
 	session.flows.requestCloseAll()
 	if !session.flows.waitEmpty(flowDrainTimeout) {
 		return fmt.Errorf(
@@ -239,7 +248,7 @@ func Stop() error {
 			session.flows.count(),
 		)
 	}
-	return detachError
+	return session.detachError
 }
 
 func IsRunning() bool {

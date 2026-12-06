@@ -10,9 +10,9 @@ ConnectX не является сервисом удалённого VPN и не
 
 ConnectX не выполняет MITM, не расшифровывает HTTPS, не устанавливает пользовательские сертификаты и не записывает содержимое трафика.
 
-## Текущая версия разработки: v0.3.0-alpha.7
+## Текущая версия разработки: v0.3.0-alpha.8
 
-Alpha.7 сохраняет Evidence Quality Gate и добавляет Physical Device Evidence Kit: broad device profile без уникальных идентификаторов, FD before/after после полного teardown, schema v3 report и строгий collector для физического arm64-устройства.
+Alpha.8 — Reliability & Safety: сериализация native lifecycle, идентичность сессий при пересоздании UI, защита от поздних результатов, строгие проверки provenance и безопасный collector. Режим TEST-NET и schema v3 сохранены.
 
 ### Проверка TLS-стратегии
 
@@ -33,17 +33,18 @@ Alpha.7 сохраняет Evidence Quality Gate и добавляет Physical 
 
 Evaluator требует минимум два успеха и допускает максимум одну ошибку на фазу. Он различает:
 
-- стратегия восстановила недоступный baseline;
-- baseline был доступен и стратегия не ухудшила его;
+- стратегия восстановила наблюдаемый TLS-ответ;
+- baseline отвечал и стратегия не ухудшила наблюдаемый ответ;
 - стратегия не помогла;
 - ограничение baseline не воспроизвелось;
+- получен только TLS Alert или неоднозначный TLS-ответ (не подтверждает доступность);
 - данных недостаточно.
 
 В интерфейсе показываются success/failure counters, median latency, TLS record kind, evidence class, confidence, broad device class/API/ABI family и FD delta после полного teardown. Обезличенный отчёт schema v3 не получает hostname, IPv4, payload, credentials, serial, model, fingerprint, SSID или raw error text. Детерминированный `report_id` учитывает только агрегированные безопасные поля.
 
 ### Проверка физического устройства
 
-После source-build native bridge запустите `scripts/collect-alpha7-physical-evidence.sh`. Скрипт принимает только одно physical `arm64-v8a` устройство, выполняет JNI и трёхкратный TEST-NET evidence lifecycle, проверяет FD budget и создаёт allow-list bundle без уникальных идентификаторов. Подробности: [`docs/operations/physical-device-evidence.md`](docs/operations/physical-device-evidence.md). Реальная restricted-network серия всё равно выполняется вручную из UI.
+После source-build native bridge запустите `scripts/collect-alpha7-physical-evidence.sh`. Скрипт принимает только одно physical `arm64-v8a` устройство, выполняет JNI и трёхкратный TEST-NET evidence lifecycle, проверяет FD budget и создаёт allow-list bundle без уникальных идентификаторов. Подробности: [`docs/operations/physical-device-evidence.md`](docs/operations/physical-device-evidence.md). Collector требует новый, несуществующий выходной каталог и проверяет соответствие native artifacts чистому source commit. Реальная restricted-network серия всё равно выполняется вручную из UI.
 
 ### Единый guarded prerelease
 
@@ -60,7 +61,7 @@ PR-run, failed CI, другая ветка или другой SHA не могу
 
 ### Важное ограничение
 
-TUN перехватывает только `192.0.2.0/24`. Обычный трафик приложений не проходит через ConnectX. Два вызова `write()` не гарантируют два TCP-сегмента или IP-пакета. Положительный результат относится только к выбранной цели и текущей сети и не является универсальной гарантией обхода.
+TUN перехватывает только `192.0.2.0/24`. Обычный трафик приложений не проходит через ConnectX. TLS-префикс или Alert не подтверждает завершённый TLS handshake или доступность приложения. Два вызова `write()` не гарантируют два TCP-сегмента или IP-пакета. Положительный результат относится только к выбранной цели и текущей сети и не является универсальной гарантией обхода.
 
 ## Модули
 
@@ -88,23 +89,23 @@ engine/go            source-built tun2socks/gVisor bridge
 - Python 3 для release guard tests.
 
 ```bash
-python3 -m unittest discover -s scripts/tests -p 'test_release_guard.py'
+python3 -m unittest discover -s scripts/tests -v
 python3 scripts/release_guard.py validate-repo
 gradle --no-daemon test
 gradle --no-daemon lintDebug
 gradle --no-daemon :app:assembleDebug
 ```
 
-Полная локальная проверка alpha.6:
+Полная локальная проверка alpha.8:
 
 ```bash
-scripts/verify-alpha7-local.sh --clean
+scripts/verify-alpha8-local.sh --clean
 ```
 
 Для Android runtime gates нужен уже запущенный Android 35 x86_64 emulator:
 
 ```bash
-scripts/verify-alpha7-local.sh --clean --device
+scripts/verify-alpha8-local.sh --clean --device
 ```
 
 Native bridge собирается скриптом:
@@ -148,4 +149,4 @@ GitHub Actions выполняет изолированные gates:
 
 ## Статус релиза
 
-`v0.3.0-alpha.7` публикуется только после полного Android CI на exact `main` commit. Отдельные version-specific publisher workflows больше не используются: release activation, provenance verification и идемпотентная публикация выполняются общим guarded workflow.
+`v0.3.0-alpha.8` публикуется только после полного Android CI на exact `main` commit. Отдельные version-specific publisher workflows больше не используются: release activation, provenance verification и идемпотентная публикация выполняются общим guarded workflow.

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -32,6 +34,35 @@ class DeviceEvidenceBundleTest(unittest.TestCase):
         errors = validate(text)
         self.assertIn("device-not-physical", errors)
         self.assertIn("device-not-arm64", errors)
+
+    def test_malformed_api_and_zero_hashes_are_rejected(self) -> None:
+        for api in ("²9", "٣٥", "035", "28"):
+            with self.subTest(api=api):
+                self.assertNotEqual([], validate(VALID.replace("android_api=35", f"android_api={api}")))
+        self.assertNotEqual([], validate(VALID.replace("a" * 40, "0" * 40)))
+        self.assertNotEqual([], validate(VALID.replace("b" * 64, "0" * 64)))
+
+    def test_alpha8_bundle_is_accepted(self) -> None:
+        self.assertEqual([], validate(VALID.replace("alpha.7", "alpha.8")))
+
+    def test_collector_refuses_existing_directory_and_symlink(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "collect-alpha7-physical-evidence.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "existing"
+            output.mkdir()
+            sentinel = output / "keep.txt"
+            sentinel.write_text("do not remove")
+            link = Path(temporary) / "link"
+            link.symlink_to(output, target_is_directory=True)
+            dangling = Path(temporary) / "dangling"
+            dangling.symlink_to(Path(temporary) / "missing", target_is_directory=True)
+            for path in (output, link, dangling):
+                result = subprocess.run(["bash", str(script), str(path)], capture_output=True, text=True)
+                self.assertEqual(2, result.returncode)
+                self.assertIn("already exists", result.stderr)
+                self.assertEqual("do not remove", sentinel.read_text())
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(dangling.is_symlink())
 
     def test_unknown_field_is_rejected(self) -> None:
         errors = validate(VALID + "extra=value\n")

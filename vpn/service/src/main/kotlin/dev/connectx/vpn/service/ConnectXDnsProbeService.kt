@@ -65,7 +65,19 @@ class ConnectXDnsProbeService : VpnService() {
         createNotificationChannel()
     }
 
+    private var requestSessionId: Long = 0L
+
+    @Synchronized
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestedId = intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L
+        if (intent?.action == TunnelContract.ACTION_STOP) {
+            if (requestedId != 0L && requestSessionId != 0L && requestedId != requestSessionId) {
+                return START_NOT_STICKY
+            }
+            if (requestSessionId == 0L) requestSessionId = requestedId
+        } else {
+            requestSessionId = requestedId
+        }
         when (intent?.action) {
             TunnelContract.ACTION_STOP -> stopProbeAndService()
             TunnelContract.ACTION_START, null -> startProbe()
@@ -73,11 +85,13 @@ class ConnectXDnsProbeService : VpnService() {
         return START_NOT_STICKY
     }
 
+    @Synchronized
     override fun onRevoke() {
         stopProbeAndService()
         super.onRevoke()
     }
 
+    @Synchronized
     override fun onDestroy() {
         closeResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -181,7 +195,7 @@ class ConnectXDnsProbeService : VpnService() {
         generation = probeGeneration
         val thread = Thread(
             {
-                val outcome = runCatching { executeProbe() }
+                val outcome = runCatching { executeProbe(probeGeneration) }
                 mainHandler.post {
                     completeProbe(probeGeneration, outcome)
                 }
@@ -192,7 +206,7 @@ class ConnectXDnsProbeService : VpnService() {
         thread.start()
     }
 
-    private fun executeProbe(): DnsProbeResult {
+    private fun executeProbe(expectedGeneration: Long): DnsProbeResult {
         check(NativeTunBridge.isRunning()) {
             "Native bridge остановился до DNS probe"
         }
@@ -206,8 +220,10 @@ class ConnectXDnsProbeService : VpnService() {
             check(NativeTunBridge.isRunning()) {
                 "Native bridge остановился во время DNS probe"
             }
-            val socket = DatagramSocket(null)
-            probeSocket = socket
+            val socket = synchronized(this) {
+                check(expectedGeneration == generation) { "DNS probe cancelled" }
+                DatagramSocket(null).also { probeSocket = it }
+            }
             try {
                 socket.reuseAddress = true
                 socket.bind(
@@ -266,7 +282,7 @@ class ConnectXDnsProbeService : VpnService() {
             } catch (error: SocketTimeoutException) {
                 lastTimeout = error
             } finally {
-                if (probeSocket === socket) probeSocket = null
+                synchronized(this) { if (probeSocket === socket) probeSocket = null }
                 runCatching { socket.close() }
             }
 
@@ -321,6 +337,7 @@ class ConnectXDnsProbeService : VpnService() {
         return stats
     }
 
+    @Synchronized
     private fun completeProbe(
         probeGeneration: Long,
         outcome: Result<DnsProbeResult>,
@@ -415,6 +432,7 @@ class ConnectXDnsProbeService : VpnService() {
         val intent = Intent(TunnelContract.ACTION_STATUS).apply {
             setPackage(packageName)
             putExtra(TunnelContract.EXTRA_STATUS, status)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
             putExtra(TunnelContract.EXTRA_ENGINE_MODE, TunnelContract.MODE_NATIVE_DNS_PROBE)
             putExtra(TunnelContract.EXTRA_NATIVE_ABI, currentAbi())
             nativeVersion?.let { putExtra(TunnelContract.EXTRA_NATIVE_VERSION, it) }
@@ -449,6 +467,7 @@ class ConnectXDnsProbeService : VpnService() {
     private fun buildNotification(): Notification {
         val stopIntent = Intent(this, ConnectXDnsProbeService::class.java).apply {
             action = TunnelContract.ACTION_STOP
+            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
         }
         val stopPendingIntent = PendingIntent.getService(
             this,

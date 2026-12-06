@@ -10,6 +10,24 @@ All notable changes to ConnectX are documented in this file.
 - Execute the alpha.7 kit on a physical arm64 device and attach its validated bundle.
 - First strategy verified on a reproducible restricted network.
 
+## [0.3.0-alpha.8]
+
+### Fixed
+
+- Serialize native start and stop; retain ownership during teardown and quarantine failed shutdowns (#94).
+- Reject stale session status broadcasts and guard resources against cancelled workers (#93, #95).
+- Preserve process-local UI and VPN permission state across Activity recreation (#95).
+- Refuse existing evidence output directories; verify clean source identity and native/APK integrity (#96, #99).
+- Reject ambiguous release manifest JSON and noncanonical evidence fields (#99).
+- Run all Python tests in CI and publish gates; preserve executable scripts (#98).
+- Distinguish TLS Alert or ambiguous response from positive TLS handshake-prefix evidence (#100).
+
+### Safety boundaries
+
+- Version `0.3.0-alpha.8`, versionCode `15`.
+- TEST-NET-only routing, redacted schema v3 and release provenance gates remain in place.
+- No proof of completed TLS handshake, physical arm64 readiness, broad passthrough or restricted-network effectiveness.
+
 ## [0.3.0-alpha.7]
 
 ### Added
