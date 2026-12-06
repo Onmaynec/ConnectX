@@ -108,6 +108,22 @@ class ExternalTlsEvidenceAssessorTest {
         )
     }
 
+    @Test
+    fun alertAndMixedPrefixesCannotClaimAvailabilityOrHelp() {
+        val available = summary(3, 0, 3, 0, 3, 0, "PASSED_WITHIN_LATENCY_BUDGET")
+        val restored = summary(0, 3, 3, 0, 0, 3, "STRATEGY_RESTORED_RESTRICTED_BASELINE")
+        listOf(
+            available.copy(strategyRecordKind = TlsRecordKind.ALERT),
+            available.copy(baselineRecordKind = null),
+            restored.copy(strategyRecordKind = TlsRecordKind.ALERT),
+            restored.copy(strategyRecordKind = null),
+        ).forEach { candidate ->
+            val result = ExternalTlsEvidenceAssessor.assess(candidate)
+            assertEquals(ExternalTlsEvidenceClass.TLS_RESPONSE_ONLY, result.evidenceClass)
+            assertEquals(ExternalTlsEvidenceConfidence.LOW, result.confidence)
+        }
+    }
+
     private fun summary(
         baselineSuccesses: Int,
         baselineFailures: Int,
@@ -125,5 +141,8 @@ class ExternalTlsEvidenceAssessorTest {
         recoveryFailures = recoveryFailures,
         decision = "TEST_DECISION",
         reason = reason,
+        baselineRecordKind = TlsRecordKind.HANDSHAKE,
+        strategyRecordKind = TlsRecordKind.HANDSHAKE,
+        recoveryRecordKind = TlsRecordKind.HANDSHAKE,
     )
 }

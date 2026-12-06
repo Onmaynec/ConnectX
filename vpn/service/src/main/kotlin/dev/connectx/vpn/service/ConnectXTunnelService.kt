@@ -76,7 +76,19 @@ class ConnectXTunnelService : VpnService() {
         createNotificationChannel()
     }
 
+    private var requestSessionId: Long = 0L
+
+    @Synchronized
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestedId = intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L
+        if (intent?.action == TunnelContract.ACTION_STOP) {
+            if (requestedId != 0L && requestSessionId != 0L && requestedId != requestSessionId) {
+                return START_NOT_STICKY
+            }
+            if (requestSessionId == 0L) requestSessionId = requestedId
+        } else {
+            requestSessionId = requestedId
+        }
         when (intent?.action) {
             TunnelContract.ACTION_STOP -> stopTunnelAndService()
             TunnelContract.ACTION_START, null -> startTunnel(
@@ -89,11 +101,13 @@ class ConnectXTunnelService : VpnService() {
         return START_NOT_STICKY
     }
 
+    @Synchronized
     override fun onRevoke() {
         stopTunnelAndService()
         super.onRevoke()
     }
 
+    @Synchronized
     override fun onDestroy() {
         closeTunnelResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -313,7 +327,7 @@ class ConnectXTunnelService : VpnService() {
         val generation = nextProbeGeneration()
         val thread = Thread(
             {
-                val result = runCatching { executeNativeTcpProbe() }
+                val result = runCatching { executeNativeTcpProbe(generation) }
                 mainHandler.post {
                     completeNativeTcpProbe(generation, result)
                 }
@@ -324,13 +338,15 @@ class ConnectXTunnelService : VpnService() {
         thread.start()
     }
 
-    private fun executeNativeTcpProbe(): TcpProbeResult {
+    private fun executeNativeTcpProbe(expectedGeneration: Long): TcpProbeResult {
         check(activeMode == TunnelContract.MODE_NATIVE_TCP_PROBE)
         check(NativeTunBridge.isRunning()) { "Native bridge остановился до TCP probe" }
 
         val payload = ByteArray(PROBE_PAYLOAD_BYTES).also(secureRandom::nextBytes)
-        val socket = Socket()
-        tcpProbeSocket = socket
+        val socket = synchronized(this) {
+            check(expectedGeneration == probeGeneration) { "TCP probe cancelled" }
+            Socket().also { tcpProbeSocket = it }
+        }
         val startedAt = SystemClock.elapsedRealtimeNanos()
 
         try {
@@ -372,7 +388,7 @@ class ConnectXTunnelService : VpnService() {
                 relayConnections = stats.acceptedConnections,
             )
         } finally {
-            if (tcpProbeSocket === socket) tcpProbeSocket = null
+            synchronized(this) { if (tcpProbeSocket === socket) tcpProbeSocket = null }
             runCatching { socket.close() }
         }
     }
@@ -381,7 +397,7 @@ class ConnectXTunnelService : VpnService() {
         val generation = nextProbeGeneration()
         val thread = Thread(
             {
-                val result = runCatching { executeNativeTlsSplitProbe() }
+                val result = runCatching { executeNativeTlsSplitProbe(generation) }
                 mainHandler.post {
                     completeNativeTlsSplitProbe(generation, result)
                 }
@@ -392,7 +408,7 @@ class ConnectXTunnelService : VpnService() {
         thread.start()
     }
 
-    private fun executeNativeTlsSplitProbe(): StrategyProbeResult {
+    private fun executeNativeTlsSplitProbe(expectedGeneration: Long): StrategyProbeResult {
         check(activeMode == TunnelContract.MODE_NATIVE_TLS_SPLIT_PROBE)
         check(NativeTunBridge.isRunning()) {
             "Native bridge остановился до TLS split probe"
@@ -420,8 +436,10 @@ class ConnectXTunnelService : VpnService() {
             "TLS split strategy изменила reconstructed ClientHello"
         }
 
-        val socket = Socket()
-        tcpProbeSocket = socket
+        val socket = synchronized(this) {
+            check(expectedGeneration == probeGeneration) { "TCP probe cancelled" }
+            Socket().also { tcpProbeSocket = it }
+        }
         val startedAt = SystemClock.elapsedRealtimeNanos()
         try {
             socket.tcpNoDelay = true
@@ -469,7 +487,7 @@ class ConnectXTunnelService : VpnService() {
                 relayConnections = stats.acceptedConnections,
             )
         } finally {
-            if (tcpProbeSocket === socket) tcpProbeSocket = null
+            synchronized(this) { if (tcpProbeSocket === socket) tcpProbeSocket = null }
             runCatching { socket.close() }
         }
     }
@@ -484,7 +502,7 @@ class ConnectXTunnelService : VpnService() {
         val generation = nextProbeGeneration()
         val thread = Thread(
             {
-                val result = runCatching { executeNativeUdpProbe() }
+                val result = runCatching { executeNativeUdpProbe(generation) }
                 mainHandler.post {
                     completeNativeUdpProbe(generation, result)
                 }
@@ -495,7 +513,7 @@ class ConnectXTunnelService : VpnService() {
         thread.start()
     }
 
-    private fun executeNativeUdpProbe(): UdpProbeResult {
+    private fun executeNativeUdpProbe(expectedGeneration: Long): UdpProbeResult {
         check(activeMode == TunnelContract.MODE_NATIVE_UDP_PROBE)
         check(NativeTunBridge.isRunning()) { "Native bridge остановился до UDP probe" }
 
@@ -512,8 +530,10 @@ class ConnectXTunnelService : VpnService() {
                 "Native bridge остановился во время UDP probe"
             }
 
-            val socket = DatagramSocket(null)
-            udpProbeSocket = socket
+            val socket = synchronized(this) {
+                check(expectedGeneration == probeGeneration) { "UDP probe cancelled" }
+                DatagramSocket(null).also { udpProbeSocket = it }
+            }
             try {
                 socket.reuseAddress = true
                 // Explicit Inet4Address prevents Android from choosing an IPv6
@@ -568,7 +588,7 @@ class ConnectXTunnelService : VpnService() {
             } catch (error: SocketTimeoutException) {
                 lastTimeout = error
             } finally {
-                if (udpProbeSocket === socket) udpProbeSocket = null
+                synchronized(this) { if (udpProbeSocket === socket) udpProbeSocket = null }
                 runCatching { socket.close() }
             }
 
@@ -619,6 +639,7 @@ class ConnectXTunnelService : VpnService() {
         return stats
     }
 
+    @Synchronized
     private fun completeNativeTcpProbe(
         generation: Long,
         outcome: Result<TcpProbeResult>,
@@ -654,6 +675,7 @@ class ConnectXTunnelService : VpnService() {
         stopSelf()
     }
 
+    @Synchronized
     private fun completeNativeTlsSplitProbe(
         generation: Long,
         outcome: Result<StrategyProbeResult>,
@@ -691,6 +713,7 @@ class ConnectXTunnelService : VpnService() {
         stopSelf()
     }
 
+    @Synchronized
     private fun completeNativeUdpProbe(
         generation: Long,
         outcome: Result<UdpProbeResult>,
@@ -759,6 +782,7 @@ class ConnectXTunnelService : VpnService() {
         udpProbeSocket = null
         runCatching { activeUdpProbeSocket?.close() }
             .onFailure { error -> if (firstError == null) firstError = error }
+        probeThread?.interrupt()
         probeThread = null
 
         val nativeSession = nativeTunSession
@@ -852,6 +876,7 @@ class ConnectXTunnelService : VpnService() {
     private fun buildNotification(mode: String): Notification {
         val stopIntent = Intent(this, ConnectXTunnelService::class.java).apply {
             action = TunnelContract.ACTION_STOP
+            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
         }
         val stopPendingIntent = PendingIntent.getService(
             this,
@@ -918,6 +943,7 @@ class ConnectXTunnelService : VpnService() {
         val statusIntent = Intent(TunnelContract.ACTION_STATUS).apply {
             setPackage(packageName)
             putExtra(TunnelContract.EXTRA_STATUS, status)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
             putExtra(TunnelContract.EXTRA_ENGINE_MODE, mode)
             putExtra(TunnelContract.EXTRA_NATIVE_ABI, currentAbi())
             nativeVersion?.let { putExtra(TunnelContract.EXTRA_NATIVE_VERSION, it) }

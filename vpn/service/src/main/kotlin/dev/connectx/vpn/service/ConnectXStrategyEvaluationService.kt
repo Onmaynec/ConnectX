@@ -77,7 +77,19 @@ class ConnectXStrategyEvaluationService : VpnService() {
         createNotificationChannel()
     }
 
+    private var requestSessionId: Long = 0L
+
+    @Synchronized
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestedId = intent?.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) ?: 0L
+        if (intent?.action == TunnelContract.ACTION_STOP) {
+            if (requestedId != 0L && requestSessionId != 0L && requestedId != requestSessionId) {
+                return START_NOT_STICKY
+            }
+            if (requestSessionId == 0L) requestSessionId = requestedId
+        } else {
+            requestSessionId = requestedId
+        }
         when (intent?.action) {
             TunnelContract.ACTION_STOP -> stopEvaluationAndService()
             TunnelContract.ACTION_START, null -> startEvaluation()
@@ -85,11 +97,13 @@ class ConnectXStrategyEvaluationService : VpnService() {
         return START_NOT_STICKY
     }
 
+    @Synchronized
     override fun onRevoke() {
         stopEvaluationAndService()
         super.onRevoke()
     }
 
+    @Synchronized
     override fun onDestroy() {
         closeResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -284,13 +298,16 @@ class ConnectXStrategyEvaluationService : VpnService() {
             strategySamples = listOf(strategyPhase.sample),
             recoverySamples = listOf(recovery.sample),
         )
-        val gate = synchronized(GATE_LOCK) {
-            processGate = processGate.complete(
-                report = report,
-                nowElapsedMillis = SystemClock.elapsedRealtime(),
-                policy = EVALUATION_POLICY,
-            )
-            processGate
+        val gate = synchronized(this) {
+            checkEvaluationActive(expectedGeneration)
+            synchronized(GATE_LOCK) {
+                processGate = processGate.complete(
+                    report = report,
+                    nowElapsedMillis = SystemClock.elapsedRealtime(),
+                    policy = EVALUATION_POLICY,
+                )
+                processGate
+            }
         }
 
         return StrategyEvaluationResult(
@@ -357,8 +374,10 @@ class ConnectXStrategyEvaluationService : VpnService() {
         val before = checkNotNull(relay) {
             "SOCKS5 relay отсутствует во время strategy evaluation"
         }.stats()
-        val socket = Socket()
-        activeSocket = socket
+        val socket = synchronized(this) {
+            checkEvaluationActive(expectedGeneration)
+            Socket().also { activeSocket = it }
+        }
         val startedAt = SystemClock.elapsedRealtimeNanos()
         try {
             socket.tcpNoDelay = true
@@ -400,7 +419,7 @@ class ConnectXStrategyEvaluationService : VpnService() {
                 relayConnections = after.acceptedConnections - before.acceptedConnections,
             )
         } finally {
-            if (activeSocket === socket) activeSocket = null
+            synchronized(this) { if (activeSocket === socket) activeSocket = null }
             runCatching { socket.close() }
         }
     }
@@ -465,6 +484,7 @@ class ConnectXStrategyEvaluationService : VpnService() {
         else -> StrategySampleFailure.INTERNAL_ERROR
     }
 
+    @Synchronized
     private fun completeEvaluation(
         evaluationGeneration: Long,
         outcome: Result<StrategyEvaluationResult>,
@@ -602,6 +622,7 @@ class ConnectXStrategyEvaluationService : VpnService() {
         val intent = Intent(TunnelContract.ACTION_STATUS).apply {
             setPackage(packageName)
             putExtra(TunnelContract.EXTRA_STATUS, status)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
             putExtra(
                 TunnelContract.EXTRA_ENGINE_MODE,
                 TunnelContract.MODE_NATIVE_STRATEGY_EVALUATION,
@@ -689,6 +710,7 @@ class ConnectXStrategyEvaluationService : VpnService() {
     private fun buildNotification(): Notification {
         val stopIntent = Intent(this, ConnectXStrategyEvaluationService::class.java).apply {
             action = TunnelContract.ACTION_STOP
+            putExtra(TunnelContract.EXTRA_SESSION_ID, requestSessionId)
         }
         val stopPendingIntent = PendingIntent.getService(
             this,

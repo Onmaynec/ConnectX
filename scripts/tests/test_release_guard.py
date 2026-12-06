@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from release_guard import (  # noqa: E402
     GuardError,
     github_outputs,
+    load_manifest,
     manifest_from_mapping,
     validate_repository,
     validate_workflow_run,
@@ -41,6 +42,18 @@ class ManifestValidationTest(unittest.TestCase):
         self.assertEqual(outputs["tag"], "v0.3.0-alpha.7")
         self.assertEqual(outputs["apk_asset_name"], "ConnectX-v0.3.0-alpha.7-debug.apk")
         self.assertEqual(outputs["native_asset_name"], "ConnectX-v0.3.0-alpha.7-native.zip")
+
+    def test_schema_version_must_be_integer_not_bool_or_float(self) -> None:
+        for value in (True, 1.0, "1"):
+            with self.subTest(value=value), self.assertRaises(GuardError):
+                manifest_from_mapping({**VALID, "schema_version": value})
+
+    def test_duplicate_json_key_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "manifest.json"
+            path.write_text(json.dumps(VALID)[:-1] + ', "schema_version": 1}')
+            with self.assertRaises(GuardError):
+                load_manifest(path)
 
     def test_unknown_key_is_rejected(self) -> None:
         with self.assertRaises(GuardError):

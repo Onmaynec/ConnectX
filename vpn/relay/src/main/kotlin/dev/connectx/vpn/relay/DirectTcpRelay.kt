@@ -181,6 +181,13 @@ class DirectTcpRelay(
             acceptedConnectionCount.incrementAndGet()
             activeConnectionCount.incrementAndGet()
             activeSockets += client
+            if (!running.get()) {
+                activeSockets -= client
+                client.closeQuietly()
+                activeConnectionCount.decrementAndGet()
+                connectionSlots.release()
+                break
+            }
 
             daemonThread("connectx-relay-client") {
                 try {
@@ -264,6 +271,7 @@ class DirectTcpRelay(
         val outbound = Socket()
         activeSockets += outbound
         try {
+            if (!running.get()) throw IOException("Relay stopped")
             outbound.tcpNoDelay = true
             if (!socketProtector.protect(outbound)) {
                 throw IOException("Android не защитил исходящий TCP socket от возврата в TUN")
@@ -295,12 +303,18 @@ class DirectTcpRelay(
             ?: throw UnsupportedCommandException(Socks5Protocol.COMMAND_UDP_ASSOCIATE)
 
         val associationSocket = DatagramSocket(null)
-        val outboundSocket = DatagramSocket(null)
+        val outboundSocket = try {
+            DatagramSocket(null)
+        } catch (error: Exception) {
+            associationSocket.closeQuietly()
+            throw error
+        }
         activeDatagramSockets += associationSocket
         activeDatagramSockets += outboundSocket
 
         val controlClosed = AtomicBoolean(false)
         try {
+            if (!running.get()) throw IOException("Relay stopped")
             associationSocket.reuseAddress = true
             associationSocket.bind(
                 InetSocketAddress(InetAddress.getByName(LOOPBACK_HOST), 0),

@@ -93,7 +93,7 @@ def manifest_from_mapping(raw: Mapping[str, Any]) -> ReleaseManifest:
     tag = raw["tag"]
     title = raw["title"]
 
-    _require(schema_version == 1, "schema_version must be 1")
+    _require(type(schema_version) is int and schema_version == 1, "schema_version must be 1")
     _require(type(publish) is bool, "publish must be boolean")
     _require(prerelease is True, "prerelease must be true for alpha releases")
     _require(isinstance(version_name, str) and VERSION_RE.fullmatch(version_name) is not None, "version_name must match X.Y.Z-alpha.N")
@@ -128,9 +128,17 @@ def manifest_from_mapping(raw: Mapping[str, Any]) -> ReleaseManifest:
     )
 
 
+def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        _require(key not in result, f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
 def load_manifest(path: Path) -> ReleaseManifest:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_members)
     except (OSError, json.JSONDecodeError) as exc:
         raise GuardError(f"cannot read manifest {path}: {exc}") from exc
     _require(isinstance(raw, dict), "manifest root must be an object")

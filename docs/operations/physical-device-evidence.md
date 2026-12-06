@@ -2,7 +2,7 @@
 
 ## Назначение
 
-Alpha.7 подготавливает воспроизводимую проверку native lifecycle на физическом Android arm64-устройстве. Комплект не заявляет работающий обход и не заменяет ручную проверку в реальной ограниченной сети.
+Alpha.7 ввела, а alpha.8 усиливает воспроизводимую проверку native lifecycle на физическом Android arm64-устройстве. Комплект не заявляет работающий обход и не заменяет ручную проверку в реальной ограниченной сети.
 
 ## Что проверяет collector
 
@@ -46,11 +46,13 @@ engine/go/build-android.sh "$ANDROID_SDK_ROOT/ndk/28.0.13004108"
 scripts/collect-alpha7-physical-evidence.sh
 ```
 
-Результат находится в `physical-evidence-alpha7/DEVICE_EVIDENCE.txt`. Перед передачей файл повторно проверяется:
+Имя collector сохранено для совместимости. Используйте чистое tracked дерево и native build того же commit. Выходной каталог должен отсутствовать; существующие каталоги и symlinks никогда не удаляются. SHA-256 native payload проверяется до и после тестов, APK — до и после instrumentation. Эти проверки подтверждают согласованность локального артефакта, но не являются криптографической аттестацией устройства.
+
+Результат находится в `physical-evidence-alpha8/DEVICE_EVIDENCE.txt`. Перед передачей файл повторно проверяется:
 
 ```bash
 python3 scripts/validate_device_evidence_bundle.py \
-  physical-evidence-alpha7/DEVICE_EVIDENCE.txt
+  physical-evidence-alpha8/DEVICE_EVIDENCE.txt
 ```
 
 ## Обязательная ручная restricted-network серия

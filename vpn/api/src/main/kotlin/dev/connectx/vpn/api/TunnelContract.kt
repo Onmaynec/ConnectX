@@ -5,6 +5,7 @@ object TunnelContract {
     const val ACTION_STOP = "dev.connectx.action.STOP_LOCAL_TUNNEL"
     const val ACTION_STATUS = "dev.connectx.action.LOCAL_TUNNEL_STATUS"
 
+    const val EXTRA_SESSION_ID = "dev.connectx.extra.SESSION_ID"
     const val EXTRA_STATUS = "dev.connectx.extra.TUNNEL_STATUS"
     const val EXTRA_ERROR = "dev.connectx.extra.TUNNEL_ERROR"
     const val EXTRA_ENGINE_MODE = "dev.connectx.extra.ENGINE_MODE"

@@ -25,7 +25,7 @@ jobs:
       - name: Verify guarded release manifest and negative tests
         shell: bash
         run: |
-          python3 -m unittest discover -s scripts/tests -p 'test_release_guard.py'
+          python3 -m unittest discover -s scripts/tests -v
           python3 scripts/release_guard.py validate-repo
 
       - name: Set up JDK 17
@@ -273,6 +273,8 @@ jobs:
             fi
           }
 
+          run_app_gate \
+            session-safety dev.connectx.app.SessionSafetyInstrumentedTest
           run_app_gate \
             strategy-foundation \
             dev.connectx.app.StrategyFoundationInstrumentedTest

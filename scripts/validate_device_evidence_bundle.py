@@ -7,7 +7,8 @@ import re
 import sys
 from pathlib import Path
 
-HEADER = "ConnectX v0.3.0-alpha.7 — physical device evidence bundle"
+HEADER = "ConnectX v0.3.0-alpha.8 — physical device evidence bundle"
+LEGACY_HEADER = "ConnectX v0.3.0-alpha.7 — physical device evidence bundle"
 ALLOWED_KEYS = [
     "schema_version",
     "source_commit",
@@ -46,7 +47,7 @@ def validate(text: str) -> list[str]:
     if "\r" in text or "\x00" in text:
         errors.append("invalid-control-character")
     lines = text.splitlines()
-    if not lines or lines[0] != HEADER:
+    if not lines or lines[0] not in (HEADER, LEGACY_HEADER):
         errors.append("invalid-header")
         return errors
     entries: dict[str, str] = {}
@@ -66,14 +67,14 @@ def validate(text: str) -> list[str]:
         errors.append("schema-order-mismatch")
     if entries.get("schema_version") != "1":
         errors.append("invalid-schema-version")
-    if not SHA40.fullmatch(entries.get("source_commit", "")):
+    if not SHA40.fullmatch(entries.get("source_commit", "")) or entries.get("source_commit") == "0" * 40:
         errors.append("invalid-source-commit")
-    if not SHA256.fullmatch(entries.get("apk_sha256", "")):
+    if not SHA256.fullmatch(entries.get("apk_sha256", "")) or entries.get("apk_sha256") == "0" * 64:
         errors.append("invalid-apk-sha256")
     if entries.get("device_class") != "PHYSICAL":
         errors.append("device-not-physical")
     api = entries.get("android_api", "")
-    if not api.isdigit() or not 29 <= int(api) <= 99:
+    if not re.fullmatch(r"[0-9]{2}", api) or not 29 <= int(api) <= 99:
         errors.append("invalid-android-api")
     if entries.get("abi_family") != "ARM64":
         errors.append("device-not-arm64")

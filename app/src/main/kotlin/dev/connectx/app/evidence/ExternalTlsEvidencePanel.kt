@@ -32,6 +32,7 @@ import dev.connectx.strategy.api.ExternalTlsEvidenceClass
 import dev.connectx.strategy.api.ExternalTlsEvidenceConfidence
 import dev.connectx.strategy.api.ExternalTlsEvidencePreset
 import dev.connectx.strategy.api.ExternalTlsEvidenceRecommendation
+import dev.connectx.strategy.api.TlsRecordKind
 import dev.connectx.strategy.api.ExternalTlsEvidenceSampleSummary
 
 enum class ExternalTlsEvidenceStatus {
@@ -269,9 +270,9 @@ private fun statusText(state: ExternalTlsEvidenceUiState): String = when (state.
 
 private fun decisionText(state: ExternalTlsEvidenceUiState): String? = when (state.reason) {
     "STRATEGY_RESTORED_RESTRICTED_BASELINE" ->
-        "Стратегия помогла: baseline и recovery недоступны, TLS split стабильно отвечает."
+        "При baseline и recovery ответ на ClientHello не получен; TLS split получил наблюдаемый ответ."
     "PASSED_WITHIN_LATENCY_BUDGET" ->
-        "Соединение доступно и без стратегии; TLS split не ухудшил результат."
+        "Ответ на ClientHello получен и без стратегии; TLS split не ухудшил наблюдаемый результат."
     "STRATEGY_DID_NOT_RESTORE_RESTRICTED_BASELINE" ->
         "Стратегия не помогла восстановить TLS-соединение."
     "RESTRICTED_BASELINE_NOT_REPRODUCED" ->
@@ -300,11 +301,13 @@ private fun evidenceAssessmentLine(state: ExternalTlsEvidenceUiState): String {
     val assessment = ExternalTlsEvidenceAssessor.assess(state.toEvidenceSummary())
     val classText = when (assessment.evidenceClass) {
         ExternalTlsEvidenceClass.STRATEGY_HELP_CONFIRMED ->
-            "помощь стратегии подтверждена текущей серией"
+            "стратегия восстановила ответ на ClientHello в этой серии"
         ExternalTlsEvidenceClass.AVAILABLE_WITHOUT_STRATEGY ->
-            "цель доступна без стратегии"
+            "ответ на ClientHello получен без стратегии"
         ExternalTlsEvidenceClass.STRATEGY_NOT_HELPFUL ->
             "стратегия не помогла или ухудшила результат"
+        ExternalTlsEvidenceClass.TLS_RESPONSE_ONLY ->
+            "получен TLS-ответ (Alert или неоднозначный заголовок); доступность сервиса не подтверждена"
         ExternalTlsEvidenceClass.INCONCLUSIVE ->
             "данных недостаточно для вывода"
     }
@@ -313,7 +316,7 @@ private fun evidenceAssessmentLine(state: ExternalTlsEvidenceUiState): String {
         ExternalTlsEvidenceConfidence.MEDIUM -> "средняя"
         ExternalTlsEvidenceConfidence.LOW -> "низкая"
     }
-    return "Доказательность: $classText · уверенность $confidenceText"
+    return "Проверка TLS-заголовка: $classText · уверенность $confidenceText. Полное TLS-соединение не проверялось."
 }
 
 private fun evidenceRecommendationLine(state: ExternalTlsEvidenceUiState): String {
@@ -324,7 +327,7 @@ private fun evidenceRecommendationLine(state: ExternalTlsEvidenceUiState): Strin
         ExternalTlsEvidenceRecommendation.ATTACH_FOR_MANUAL_REVIEW ->
             "сохранить обезличенный отчёт и повторить на том же устройстве"
         ExternalTlsEvidenceRecommendation.STRATEGY_NOT_REQUIRED ->
-            "не включать стратегию: baseline уже доступен"
+            "не включать стратегию: baseline уже получил ответ"
         ExternalTlsEvidenceRecommendation.KEEP_STRATEGY_DISABLED ->
             "оставить стратегию выключенной"
         ExternalTlsEvidenceRecommendation.REPEAT_ON_SAME_NETWORK ->
@@ -365,6 +368,9 @@ private fun ExternalTlsEvidenceUiState.toEvidenceSummary() =
         recoveryFailures = recoveryFailures,
         decision = decision,
         reason = reason,
+        baselineRecordKind = TlsRecordKind.entries.firstOrNull { it.name == baselineRecordKind },
+        strategyRecordKind = TlsRecordKind.entries.firstOrNull { it.name == strategyRecordKind },
+        recoveryRecordKind = TlsRecordKind.entries.firstOrNull { it.name == recoveryRecordKind },
     )
 
 private fun phaseLine(
@@ -377,7 +383,7 @@ private fun phaseLine(
     if (latency == null && recordKind == null && successes == 0 && failures == 0) return null
     return listOfNotNull(
         name,
-        "успех $successes/3",
+        "ответы $successes/3",
         failures.takeIf { it > 0 }?.let { "ошибки $it" },
         latency?.let { "median $it мс" },
         recordKind,

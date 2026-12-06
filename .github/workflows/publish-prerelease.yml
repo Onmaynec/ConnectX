@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TARGET_SHA"
-          python3 -m unittest discover -s scripts/tests -p 'test_release_guard.py'
+          python3 -m unittest discover -s scripts/tests -v
           python3 scripts/release_guard.py validate-repo
           python3 scripts/release_guard.py github-output >> "$GITHUB_OUTPUT"
 
@@ -215,6 +215,8 @@ jobs:
           test -s downloaded/apk/app-debug.apk
           test -s downloaded/native/jniLibs/arm64-v8a/libconnectxbridge.so
           test -s downloaded/native/jniLibs/x86_64/libconnectxbridge.so
+          grep -Fxq "source_commit=$TARGET_SHA" downloaded/native/metadata/build.txt
+          (cd downloaded/native && sha256sum --check metadata/SHA256SUMS.txt)
           grep -Fq 'go_version=go1.26.3' downloaded/native/metadata/build.txt
           grep -Fq 'ndk_version=28.0.13004108' downloaded/native/metadata/build.txt
           grep -Fq 'abis=arm64-v8a,x86_64' downloaded/native/metadata/build.txt

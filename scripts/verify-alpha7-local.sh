@@ -101,10 +101,10 @@ log "Verification target $COMMIT_SHA"
 echo "$COMMIT_SHA" > "$OUT_DIR/COMMIT_SHA.txt"
 
 log "Running guarded release manifest tests"
-python3 -m unittest discover -s scripts/tests -p 'test_release_guard.py'
+python3 -m unittest discover -s scripts/tests -v
 python3 scripts/release_guard.py validate-repo
 
-grep -q 'versionCode = 12' app/build.gradle.kts
+grep -q 'versionCode = 14' app/build.gradle.kts
 grep -q 'versionName = "0.3.0-alpha.7"' app/build.gradle.kts
 test -s docs/architecture/external-tls-evidence.md
 test -s docs/releases/v0.3.0-alpha.7.md

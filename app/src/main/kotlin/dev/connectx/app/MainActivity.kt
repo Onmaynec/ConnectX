@@ -41,12 +41,19 @@ import dev.connectx.vpn.service.ConnectXStrategyEvaluationService
 import dev.connectx.vpn.service.ConnectXTunnelService
 
 class MainActivity : ComponentActivity() {
-    private val connectionState = mutableStateOf(ConnectionUiState())
-    private val externalEvidenceState = mutableStateOf(ExternalTlsEvidenceUiState())
+    private val connectionState get() = UiSessionStore.connectionState
+    private val externalEvidenceState get() = UiSessionStore.externalEvidenceState
+    private var pendingMode: EngineMode
+        get() = UiSessionStore.pendingMode
+        set(value) { UiSessionStore.pendingMode = value }
+    private var pendingVpnRequest: PendingVpnRequest
+        get() = UiSessionStore.pendingVpnRequest
+        set(value) { UiSessionStore.pendingVpnRequest = value }
+    private var pendingEvidenceHostname: String?
+        get() = UiSessionStore.pendingEvidenceHostname
+        set(value) { UiSessionStore.pendingEvidenceHostname = value }
 
-    private var pendingMode: EngineMode = EngineMode.FOUNDATION
-    private var pendingVpnRequest: PendingVpnRequest = PendingVpnRequest.NONE
-    private var pendingEvidenceHostname: String? = null
+    private fun dispatch(event: ConnectionEvent) = UiSessionStore.dispatch(event)
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -74,14 +81,440 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            PendingVpnRequest.NONE -> Unit
+            PendingVpnRequest.NONE, PendingVpnRequest.CANCELLED -> Unit
         }
         pendingVpnRequest = PendingVpnRequest.NONE
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        UiSessionStore.register(applicationContext)
+        inspectNativeBridge()
+
+        setContent {
+            ConnectXTheme {
+                val evidence = externalEvidenceState.value
+                val baseUiState = connectionState.value
+                Box(modifier = Modifier.fillMaxSize()) {
+                    HomeScreen(
+                        uiState = baseUiState.forExternalEvidence(evidence.status),
+                        onToggle = ::toggleTunnel,
+                        onNativeSelfTest = {
+                            requestTunnelPermission(EngineMode.NATIVE_SELF_TEST)
+                        },
+                        onNativeTcpProbe = {
+                            requestTunnelPermission(EngineMode.NATIVE_TCP_PROBE)
+                        },
+                        onNativeUdpProbe = {
+                            requestTunnelPermission(EngineMode.NATIVE_UDP_PROBE)
+                        },
+                        onNativeDnsProbe = {
+                            requestTunnelPermission(EngineMode.NATIVE_DNS_PROBE)
+                        },
+                        onNativeTlsSplitProbe = {
+                            requestTunnelPermission(EngineMode.NATIVE_TLS_SPLIT_PROBE)
+                        },
+                        onStrategyEvaluation = {
+                            requestTunnelPermission(EngineMode.NATIVE_STRATEGY_EVALUATION)
+                        },
+                    )
+                    ExternalTlsEvidencePanel(
+                        state = evidence,
+                        globalBusy = baseUiState.state !in setOf(
+                            ConnectionState.OFF,
+                            ConnectionState.ERROR,
+                        ),
+                        onPresetSelected = ::selectEvidencePreset,
+                        onHostnameChanged = ::updateEvidenceHostname,
+                        onStart = ::requestExternalTlsEvidence,
+                        onStop = ::stopExternalTlsEvidenceService,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 54.dp, end = 16.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun toggleTunnel() {
+        if (externalEvidenceState.value.isBusy) {
+            stopExternalTlsEvidenceService()
+            return
+        }
+
+        when (connectionState.value.state) {
+            ConnectionState.LOCAL_TUN_ACTIVE -> stopTunnelService()
+            ConnectionState.STARTING,
+            ConnectionState.PERMISSION_REQUIRED,
+            ConnectionState.STOPPING,
+            -> Unit
+
+            ConnectionState.OFF,
+            ConnectionState.ERROR,
+            -> requestTunnelPermission(EngineMode.FOUNDATION)
+        }
+    }
+
+    private fun requestTunnelPermission(mode: EngineMode) {
+        if (pendingVpnRequest != PendingVpnRequest.NONE || externalEvidenceState.value.isBusy ||
+            connectionState.value.state !in setOf(ConnectionState.OFF, ConnectionState.ERROR)
+        ) return
+
+        pendingVpnRequest = PendingVpnRequest.TUNNEL
+        pendingMode = mode
+        dispatch(ConnectionEvent.StartRequested(mode))
+        val permissionIntent = VpnService.prepare(this)
+        if (permissionIntent == null) {
+            pendingVpnRequest = PendingVpnRequest.NONE
+            dispatch(ConnectionEvent.PermissionGranted)
+            startTunnelService(mode)
+        } else {
+            dispatch(ConnectionEvent.PermissionRequired)
+            vpnPermissionLauncher.launch(permissionIntent)
+        }
+    }
+
+    private fun requestExternalTlsEvidence() {
+        if (
+            pendingVpnRequest != PendingVpnRequest.NONE ||
+            connectionState.value.state !in setOf(ConnectionState.OFF, ConnectionState.ERROR) ||
+            externalEvidenceState.value.isBusy
+        ) {
+            return
+        }
+
+        val validation = ExternalTlsEvidenceTarget.validateHostname(
+            externalEvidenceState.value.hostnameInput,
+        )
+        if (validation !is HostnameValidationResult.Valid) {
+            externalEvidenceState.value = externalEvidenceState.value.copy(
+                status = ExternalTlsEvidenceStatus.ERROR,
+                error = "Hostname отклонён: ${validation.reason.name}",
+            )
+            return
+        }
+
+        pendingEvidenceHostname = validation.normalizedHostname
+        pendingVpnRequest = PendingVpnRequest.EXTERNAL_TLS_EVIDENCE
+        externalEvidenceState.value = ExternalTlsEvidenceUiState(
+            hostnameInput = externalEvidenceState.value.hostnameInput,
+            selectedPresetId = externalEvidenceState.value.selectedPresetId,
+            status = ExternalTlsEvidenceStatus.REQUESTING_PERMISSION,
+            normalizedHostname = validation.normalizedHostname,
+        )
+
+        val permissionIntent = VpnService.prepare(this)
+        if (permissionIntent == null) {
+            pendingVpnRequest = PendingVpnRequest.NONE
+            startExternalTlsEvidenceService()
+        } else {
+            vpnPermissionLauncher.launch(permissionIntent)
+        }
+    }
+
+    private fun selectEvidencePreset(preset: ExternalTlsEvidencePreset) {
+        if (externalEvidenceState.value.isBusy) return
+        externalEvidenceState.value = ExternalTlsEvidenceUiState(
+            hostnameInput = preset.hostname ?: externalEvidenceState.value.hostnameInput,
+            selectedPresetId = preset.id,
+        )
+    }
+
+    private fun updateEvidenceHostname(hostname: String) {
+        if (externalEvidenceState.value.isBusy) return
+        externalEvidenceState.value = ExternalTlsEvidenceUiState(
+            hostnameInput = hostname.take(MAX_HOSTNAME_INPUT_CHARS),
+            selectedPresetId = ExternalTlsEvidencePreset.CUSTOM.id,
+        )
+    }
+
+    private fun startTunnelService(mode: EngineMode) {
+        val sessionId = UiSessionStore.identity.begin()
+        runCatching {
+            val serviceClass = mode.serviceClass()
+            val serviceIntent = Intent(this, serviceClass).apply {
+                action = TunnelContract.ACTION_START
+                putExtra(TunnelContract.EXTRA_ENGINE_MODE, mode.toContractValue())
+                putExtra(TunnelContract.EXTRA_SESSION_ID, sessionId)
+            }
+            ContextCompat.startForegroundService(this, serviceIntent)
+        }.onFailure { error ->
+            UiSessionStore.identity.finish(sessionId)
+            dispatch(
+                ConnectionEvent.Failed(
+                    error.message ?: "Не удалось запустить локальный сервис",
+                ),
+            )
+        }
+    }
+
+    private fun startExternalTlsEvidenceService() {
+        val hostname = pendingEvidenceHostname
+        if (hostname.isNullOrBlank()) {
+            externalEvidenceState.value = externalEvidenceState.value.copy(
+                status = ExternalTlsEvidenceStatus.ERROR,
+                error = "Canonical hostname отсутствует",
+            )
+            return
+        }
+
+        externalEvidenceState.value = externalEvidenceState.value.copy(
+            status = ExternalTlsEvidenceStatus.STARTING,
+            normalizedHostname = hostname,
+            error = null,
+        )
+        val sessionId = UiSessionStore.identity.begin()
+        runCatching {
+            val serviceIntent = Intent(
+                this,
+                ConnectXExternalTlsEvidenceService::class.java,
+            ).apply {
+                action = TunnelContract.ACTION_START
+                putExtra(TunnelContract.EXTRA_EVIDENCE_HOSTNAME, hostname)
+                putExtra(TunnelContract.EXTRA_SESSION_ID, sessionId)
+            }
+            ContextCompat.startForegroundService(this, serviceIntent)
+        }.onFailure { error ->
+            UiSessionStore.identity.finish(sessionId)
+            externalEvidenceState.value = externalEvidenceState.value.copy(
+                status = ExternalTlsEvidenceStatus.ERROR,
+                error = error.message ?: "Не удалось запустить TLS evidence service",
+            )
+        }
+        pendingEvidenceHostname = null
+    }
+
+    private fun stopTunnelService() {
+        if (externalEvidenceState.value.isBusy) {
+            stopExternalTlsEvidenceService()
+            return
+        }
+
+        val activeMode = connectionState.value.mode
+        dispatch(ConnectionEvent.StopRequested)
+        val serviceIntent = Intent(this, activeMode.serviceClass()).apply {
+            action = TunnelContract.ACTION_STOP
+            putExtra(TunnelContract.EXTRA_SESSION_ID, UiSessionStore.identity.current)
+        }
+        runCatching { startService(serviceIntent) }.onFailure { error ->
+            dispatch(ConnectionEvent.Failed(error.message ?: "Не удалось остановить локальный сервис"))
+        }
+    }
+
+    private fun stopExternalTlsEvidenceService() {
+        if (!externalEvidenceState.value.isBusy) return
+        if (externalEvidenceState.value.status == ExternalTlsEvidenceStatus.REQUESTING_PERMISSION) {
+            pendingVpnRequest = PendingVpnRequest.CANCELLED
+            pendingEvidenceHostname = null
+            externalEvidenceState.value = externalEvidenceState.value.copy(status = ExternalTlsEvidenceStatus.IDLE)
+            return
+        }
+        externalEvidenceState.value = externalEvidenceState.value.copy(
+            status = ExternalTlsEvidenceStatus.STOPPING,
+        )
+        val serviceIntent = Intent(
+            this,
+            ConnectXExternalTlsEvidenceService::class.java,
+        ).apply {
+            action = TunnelContract.ACTION_STOP
+            putExtra(TunnelContract.EXTRA_SESSION_ID, UiSessionStore.identity.current)
+        }
+        runCatching { startService(serviceIntent) }
+            .onFailure { error ->
+                externalEvidenceState.value = externalEvidenceState.value.copy(
+                    status = ExternalTlsEvidenceStatus.ERROR,
+                    error = error.message ?: "Не удалось остановить TLS evidence service",
+                )
+            }
+    }
+
+    private fun EngineMode.serviceClass(): Class<*> = when (this) {
+        EngineMode.NATIVE_DNS_PROBE -> ConnectXDnsProbeService::class.java
+        EngineMode.NATIVE_STRATEGY_EVALUATION ->
+            ConnectXStrategyEvaluationService::class.java
+        else -> ConnectXTunnelService::class.java
+    }
+
+    private fun inspectNativeBridge() {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: Build.CPU_ABI
+        if (!NativeTunBridge.isAvailable()) {
+            dispatch(
+                ConnectionEvent.NativeAvailabilityChecked(
+                    available = false,
+                    abi = abi,
+                    error = NativeTunBridge.loadError()
+                        ?: "Native bridge не загрузился для ABI $abi",
+                ),
+            )
+            return
+        }
+
+        NativeTunBridge.version()
+            .onSuccess { version ->
+                dispatch(
+                    ConnectionEvent.NativeAvailabilityChecked(
+                        available = true,
+                        version = version,
+                        abi = abi,
+                    ),
+                )
+            }
+            .onFailure { error ->
+                dispatch(
+                    ConnectionEvent.NativeAvailabilityChecked(
+                        available = false,
+                        abi = abi,
+                        error = error.message ?: "JNI version self-check завершился ошибкой",
+                    ),
+                )
+            }
+    }
+
+    private companion object {
+        const val MAX_HOSTNAME_INPUT_CHARS = 253
+    }
+}
+
+private fun ConnectionUiState.forExternalEvidence(
+    status: ExternalTlsEvidenceStatus,
+): ConnectionUiState = when (status) {
+    ExternalTlsEvidenceStatus.REQUESTING_PERMISSION,
+    ExternalTlsEvidenceStatus.STARTING,
+    -> copy(
+        state = ConnectionState.STARTING,
+        mode = EngineMode.NATIVE_STRATEGY_EVALUATION,
+    )
+
+    ExternalTlsEvidenceStatus.RUNNING -> copy(
+        state = ConnectionState.LOCAL_TUN_ACTIVE,
+        mode = EngineMode.NATIVE_STRATEGY_EVALUATION,
+    )
+
+    ExternalTlsEvidenceStatus.STOPPING -> copy(
+        state = ConnectionState.STOPPING,
+        mode = EngineMode.NATIVE_STRATEGY_EVALUATION,
+    )
+
+    ExternalTlsEvidenceStatus.IDLE,
+    ExternalTlsEvidenceStatus.COMPLETED,
+    ExternalTlsEvidenceStatus.ERROR,
+    -> this
+}
+
+private fun Intent.toStrategyEvaluationEvent(): ConnectionEvent.StrategyEvaluationCompleted =
+    ConnectionEvent.StrategyEvaluationCompleted(
+        strategyId = getStringExtra(TunnelContract.EXTRA_STRATEGY_ID).orEmpty(),
+        segments = getIntExtra(TunnelContract.EXTRA_STRATEGY_SEGMENTS, 0),
+        splitOffset = getIntExtra(TunnelContract.EXTRA_STRATEGY_SPLIT_OFFSET, 0),
+        decision = getStringExtra(TunnelContract.EXTRA_STRATEGY_DECISION).orEmpty(),
+        reason = getStringExtra(TunnelContract.EXTRA_STRATEGY_REASON).orEmpty(),
+        baselineLatencyMillis = optionalNonNegativeLong(
+            TunnelContract.EXTRA_STRATEGY_BASELINE_LATENCY_MILLIS,
+        ),
+        strategyLatencyMillis = optionalNonNegativeLong(
+            TunnelContract.EXTRA_STRATEGY_LATENCY_MILLIS,
+        ),
+        recoveryLatencyMillis = optionalNonNegativeLong(
+            TunnelContract.EXTRA_STRATEGY_RECOVERY_LATENCY_MILLIS,
+        ),
+        latencyDeltaMillis = optionalLong(
+            TunnelContract.EXTRA_STRATEGY_LATENCY_DELTA_MILLIS,
+            missingValue = Long.MIN_VALUE,
+        ),
+        allowedStrategyLatencyMillis = optionalNonNegativeLong(
+            TunnelContract.EXTRA_STRATEGY_ALLOWED_LATENCY_MILLIS,
+        ),
+        baselineFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_BASELINE_FAILURE),
+        strategyFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_PHASE_FAILURE),
+        recoveryFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_RECOVERY_FAILURE),
+        uploadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_UPLOADED_BYTES, 0L),
+        downloadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES, 0L),
+        relayConnections = getLongExtra(TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS, 0L),
+        gateState = getStringExtra(TunnelContract.EXTRA_STRATEGY_GATE_STATE).orEmpty(),
+        cooldownUntilElapsedMillis = optionalNonNegativeLong(
+            TunnelContract.EXTRA_STRATEGY_COOLDOWN_UNTIL_MILLIS,
+        ),
+        nativeVersion = getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION),
+        abi = getStringExtra(TunnelContract.EXTRA_NATIVE_ABI),
+    )
+
+private fun EngineMode.toContractValue(): String = when (this) {
+    EngineMode.FOUNDATION -> TunnelContract.MODE_FOUNDATION
+    EngineMode.NATIVE_SELF_TEST -> TunnelContract.MODE_NATIVE_SELF_TEST
+    EngineMode.NATIVE_TCP_PROBE -> TunnelContract.MODE_NATIVE_TCP_PROBE
+    EngineMode.NATIVE_UDP_PROBE -> TunnelContract.MODE_NATIVE_UDP_PROBE
+    EngineMode.NATIVE_DNS_PROBE -> TunnelContract.MODE_NATIVE_DNS_PROBE
+    EngineMode.NATIVE_TLS_SPLIT_PROBE -> TunnelContract.MODE_NATIVE_TLS_SPLIT_PROBE
+    EngineMode.NATIVE_STRATEGY_EVALUATION ->
+        TunnelContract.MODE_NATIVE_STRATEGY_EVALUATION
+}
+
+private fun Intent.readEngineMode(): EngineMode = when (
+    getStringExtra(TunnelContract.EXTRA_ENGINE_MODE)
+) {
+    TunnelContract.MODE_NATIVE_SELF_TEST -> EngineMode.NATIVE_SELF_TEST
+    TunnelContract.MODE_NATIVE_TCP_PROBE -> EngineMode.NATIVE_TCP_PROBE
+    TunnelContract.MODE_NATIVE_UDP_PROBE -> EngineMode.NATIVE_UDP_PROBE
+    TunnelContract.MODE_NATIVE_DNS_PROBE -> EngineMode.NATIVE_DNS_PROBE
+    TunnelContract.MODE_NATIVE_TLS_SPLIT_PROBE -> EngineMode.NATIVE_TLS_SPLIT_PROBE
+    TunnelContract.MODE_NATIVE_STRATEGY_EVALUATION ->
+        EngineMode.NATIVE_STRATEGY_EVALUATION
+    else -> EngineMode.FOUNDATION
+}
+
+private fun Intent.optionalNonNegativeLong(name: String): Long? =
+    getLongExtra(name, -1L).takeIf { it >= 0L }
+
+private fun Intent.optionalLong(name: String, missingValue: Long): Long? =
+    getLongExtra(name, missingValue).takeIf { it != missingValue }
+
+
+// UI state and status receiver live for the process, not for individual
+// Activity instances. The VPN service runs in that same process. Process
+// death clears both the service and this state; no hostname is persisted.
+internal object UiSessionStore {
+    val connectionState = mutableStateOf(ConnectionUiState())
+    val externalEvidenceState = mutableStateOf(ExternalTlsEvidenceUiState())
+    val identity = SessionIdentity()
+    var pendingMode: EngineMode = EngineMode.FOUNDATION
+    var pendingVpnRequest: PendingVpnRequest = PendingVpnRequest.NONE
+    var pendingEvidenceHostname: String? = null
+    private var registered = false
+
+    fun register(context: Context) {
+        if (registered) return
+        ContextCompat.registerReceiver(
+            context.applicationContext,
+            tunnelStatusReceiver,
+            IntentFilter(TunnelContract.ACTION_STATUS),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        registered = true
+    }
+
+    fun dispatch(event: ConnectionEvent) {
+        connectionState.value = ConnectionStateReducer.reduce(connectionState.value, event)
     }
 
     private val tunnelStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val statusIntent = intent ?: return
+            val sessionId = statusIntent.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L)
+            if (!identity.accepts(sessionId)) return
+            val status = statusIntent.getStringExtra(TunnelContract.EXTRA_STATUS) ?: return
+            if (status in setOf(
+                    TunnelContract.STATUS_STOPPED,
+                    TunnelContract.STATUS_ERROR,
+                    TunnelContract.STATUS_PROBE_SUCCEEDED,
+                    TunnelContract.STATUS_UDP_PROBE_SUCCEEDED,
+                    TunnelContract.STATUS_DNS_PROBE_SUCCEEDED,
+                    TunnelContract.STATUS_STRATEGY_PROBE_SUCCEEDED,
+                    TunnelContract.STATUS_STRATEGY_EVALUATION_COMPLETED,
+                    TunnelContract.STATUS_EXTERNAL_TLS_EVIDENCE_COMPLETED,
+                )
+            ) identity.finish(sessionId)
             if (
                 statusIntent.getStringExtra(TunnelContract.EXTRA_ENGINE_MODE) ==
                 TunnelContract.MODE_NATIVE_EXTERNAL_TLS_EVIDENCE
@@ -257,236 +690,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        registerTunnelStatusReceiver()
-        inspectNativeBridge()
-
-        setContent {
-            ConnectXTheme {
-                val evidence = externalEvidenceState.value
-                val baseUiState = connectionState.value
-                Box(modifier = Modifier.fillMaxSize()) {
-                    HomeScreen(
-                        uiState = baseUiState.forExternalEvidence(evidence.status),
-                        onToggle = ::toggleTunnel,
-                        onNativeSelfTest = {
-                            requestTunnelPermission(EngineMode.NATIVE_SELF_TEST)
-                        },
-                        onNativeTcpProbe = {
-                            requestTunnelPermission(EngineMode.NATIVE_TCP_PROBE)
-                        },
-                        onNativeUdpProbe = {
-                            requestTunnelPermission(EngineMode.NATIVE_UDP_PROBE)
-                        },
-                        onNativeDnsProbe = {
-                            requestTunnelPermission(EngineMode.NATIVE_DNS_PROBE)
-                        },
-                        onNativeTlsSplitProbe = {
-                            requestTunnelPermission(EngineMode.NATIVE_TLS_SPLIT_PROBE)
-                        },
-                        onStrategyEvaluation = {
-                            requestTunnelPermission(EngineMode.NATIVE_STRATEGY_EVALUATION)
-                        },
-                    )
-                    ExternalTlsEvidencePanel(
-                        state = evidence,
-                        globalBusy = baseUiState.state !in setOf(
-                            ConnectionState.OFF,
-                            ConnectionState.ERROR,
-                        ),
-                        onPresetSelected = ::selectEvidencePreset,
-                        onHostnameChanged = ::updateEvidenceHostname,
-                        onStart = ::requestExternalTlsEvidence,
-                        onStop = ::stopExternalTlsEvidenceService,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 54.dp, end = 16.dp),
-                    )
-                }
-            }
-        }
-    }
-
-    override fun onDestroy() {
-        unregisterReceiver(tunnelStatusReceiver)
-        super.onDestroy()
-    }
-
-    private fun toggleTunnel() {
-        if (externalEvidenceState.value.isBusy) {
-            stopExternalTlsEvidenceService()
-            return
-        }
-
-        when (connectionState.value.state) {
-            ConnectionState.LOCAL_TUN_ACTIVE -> stopTunnelService()
-            ConnectionState.STARTING,
-            ConnectionState.PERMISSION_REQUIRED,
-            ConnectionState.STOPPING,
-            -> Unit
-
-            ConnectionState.OFF,
-            ConnectionState.ERROR,
-            -> requestTunnelPermission(EngineMode.FOUNDATION)
-        }
-    }
-
-    private fun requestTunnelPermission(mode: EngineMode) {
-        if (externalEvidenceState.value.isBusy) return
-
-        pendingVpnRequest = PendingVpnRequest.TUNNEL
-        pendingMode = mode
-        dispatch(ConnectionEvent.StartRequested(mode))
-        val permissionIntent = VpnService.prepare(this)
-        if (permissionIntent == null) {
-            pendingVpnRequest = PendingVpnRequest.NONE
-            dispatch(ConnectionEvent.PermissionGranted)
-            startTunnelService(mode)
-        } else {
-            dispatch(ConnectionEvent.PermissionRequired)
-            vpnPermissionLauncher.launch(permissionIntent)
-        }
-    }
-
-    private fun requestExternalTlsEvidence() {
-        if (
-            connectionState.value.state !in setOf(ConnectionState.OFF, ConnectionState.ERROR) ||
-            externalEvidenceState.value.isBusy
-        ) {
-            return
-        }
-
-        val validation = ExternalTlsEvidenceTarget.validateHostname(
-            externalEvidenceState.value.hostnameInput,
-        )
-        if (validation !is HostnameValidationResult.Valid) {
-            externalEvidenceState.value = externalEvidenceState.value.copy(
-                status = ExternalTlsEvidenceStatus.ERROR,
-                error = "Hostname отклонён: ${validation.reason.name}",
-            )
-            return
-        }
-
-        pendingEvidenceHostname = validation.normalizedHostname
-        pendingVpnRequest = PendingVpnRequest.EXTERNAL_TLS_EVIDENCE
-        externalEvidenceState.value = ExternalTlsEvidenceUiState(
-            hostnameInput = externalEvidenceState.value.hostnameInput,
-            selectedPresetId = externalEvidenceState.value.selectedPresetId,
-            status = ExternalTlsEvidenceStatus.REQUESTING_PERMISSION,
-            normalizedHostname = validation.normalizedHostname,
-        )
-
-        val permissionIntent = VpnService.prepare(this)
-        if (permissionIntent == null) {
-            pendingVpnRequest = PendingVpnRequest.NONE
-            startExternalTlsEvidenceService()
-        } else {
-            vpnPermissionLauncher.launch(permissionIntent)
-        }
-    }
-
-    private fun selectEvidencePreset(preset: ExternalTlsEvidencePreset) {
-        if (externalEvidenceState.value.isBusy) return
-        externalEvidenceState.value = ExternalTlsEvidenceUiState(
-            hostnameInput = preset.hostname ?: externalEvidenceState.value.hostnameInput,
-            selectedPresetId = preset.id,
-        )
-    }
-
-    private fun updateEvidenceHostname(hostname: String) {
-        if (externalEvidenceState.value.isBusy) return
-        externalEvidenceState.value = ExternalTlsEvidenceUiState(
-            hostnameInput = hostname.take(MAX_HOSTNAME_INPUT_CHARS),
-            selectedPresetId = ExternalTlsEvidencePreset.CUSTOM.id,
-        )
-    }
-
-    private fun startTunnelService(mode: EngineMode) {
-        runCatching {
-            val serviceClass = mode.serviceClass()
-            val serviceIntent = Intent(this, serviceClass).apply {
-                action = TunnelContract.ACTION_START
-                putExtra(TunnelContract.EXTRA_ENGINE_MODE, mode.toContractValue())
-            }
-            ContextCompat.startForegroundService(this, serviceIntent)
-        }.onFailure { error ->
-            dispatch(
-                ConnectionEvent.Failed(
-                    error.message ?: "Не удалось запустить локальный сервис",
-                ),
-            )
-        }
-    }
-
-    private fun startExternalTlsEvidenceService() {
-        val hostname = pendingEvidenceHostname
-        if (hostname.isNullOrBlank()) {
-            externalEvidenceState.value = externalEvidenceState.value.copy(
-                status = ExternalTlsEvidenceStatus.ERROR,
-                error = "Canonical hostname отсутствует",
-            )
-            return
-        }
-
-        externalEvidenceState.value = externalEvidenceState.value.copy(
-            status = ExternalTlsEvidenceStatus.STARTING,
-            normalizedHostname = hostname,
-            error = null,
-        )
-        runCatching {
-            val serviceIntent = Intent(
-                this,
-                ConnectXExternalTlsEvidenceService::class.java,
-            ).apply {
-                action = TunnelContract.ACTION_START
-                putExtra(TunnelContract.EXTRA_EVIDENCE_HOSTNAME, hostname)
-            }
-            ContextCompat.startForegroundService(this, serviceIntent)
-        }.onFailure { error ->
-            externalEvidenceState.value = externalEvidenceState.value.copy(
-                status = ExternalTlsEvidenceStatus.ERROR,
-                error = error.message ?: "Не удалось запустить TLS evidence service",
-            )
-        }
-        pendingEvidenceHostname = null
-    }
-
-    private fun stopTunnelService() {
-        if (externalEvidenceState.value.isBusy) {
-            stopExternalTlsEvidenceService()
-            return
-        }
-
-        val activeMode = connectionState.value.mode
-        dispatch(ConnectionEvent.StopRequested)
-        val serviceIntent = Intent(this, activeMode.serviceClass()).apply {
-            action = TunnelContract.ACTION_STOP
-        }
-        startService(serviceIntent)
-    }
-
-    private fun stopExternalTlsEvidenceService() {
-        if (!externalEvidenceState.value.isBusy) return
-        externalEvidenceState.value = externalEvidenceState.value.copy(
-            status = ExternalTlsEvidenceStatus.STOPPING,
-        )
-        val serviceIntent = Intent(
-            this,
-            ConnectXExternalTlsEvidenceService::class.java,
-        ).apply {
-            action = TunnelContract.ACTION_STOP
-        }
-        runCatching { startService(serviceIntent) }
-            .onFailure { error ->
-                externalEvidenceState.value = externalEvidenceState.value.copy(
-                    status = ExternalTlsEvidenceStatus.ERROR,
-                    error = error.message ?: "Не удалось остановить TLS evidence service",
-                )
-            }
-    }
-
     private fun handleExternalEvidenceStatus(intent: Intent) {
         when (intent.getStringExtra(TunnelContract.EXTRA_STATUS)) {
             TunnelContract.STATUS_STARTED -> {
@@ -604,164 +807,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun EngineMode.serviceClass(): Class<*> = when (this) {
-        EngineMode.NATIVE_DNS_PROBE -> ConnectXDnsProbeService::class.java
-        EngineMode.NATIVE_STRATEGY_EVALUATION ->
-            ConnectXStrategyEvaluationService::class.java
-        else -> ConnectXTunnelService::class.java
-    }
-
-    private fun inspectNativeBridge() {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: Build.CPU_ABI
-        if (!NativeTunBridge.isAvailable()) {
-            dispatch(
-                ConnectionEvent.NativeAvailabilityChecked(
-                    available = false,
-                    abi = abi,
-                    error = NativeTunBridge.loadError()
-                        ?: "Native bridge не загрузился для ABI $abi",
-                ),
-            )
-            return
-        }
-
-        NativeTunBridge.version()
-            .onSuccess { version ->
-                dispatch(
-                    ConnectionEvent.NativeAvailabilityChecked(
-                        available = true,
-                        version = version,
-                        abi = abi,
-                    ),
-                )
-            }
-            .onFailure { error ->
-                dispatch(
-                    ConnectionEvent.NativeAvailabilityChecked(
-                        available = false,
-                        abi = abi,
-                        error = error.message ?: "JNI version self-check завершился ошибкой",
-                    ),
-                )
-            }
-    }
-
-    private fun registerTunnelStatusReceiver() {
-        ContextCompat.registerReceiver(
-            this,
-            tunnelStatusReceiver,
-            IntentFilter(TunnelContract.ACTION_STATUS),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-    }
-
-    private fun dispatch(event: ConnectionEvent) {
-        connectionState.value = ConnectionStateReducer.reduce(
-            current = connectionState.value,
-            event = event,
-        )
-    }
-
-    private enum class PendingVpnRequest {
-        NONE,
-        TUNNEL,
-        EXTERNAL_TLS_EVIDENCE,
-    }
-
-    private companion object {
-        const val MAX_HOSTNAME_INPUT_CHARS = 253
-    }
 }
 
-private fun ConnectionUiState.forExternalEvidence(
-    status: ExternalTlsEvidenceStatus,
-): ConnectionUiState = when (status) {
-    ExternalTlsEvidenceStatus.REQUESTING_PERMISSION,
-    ExternalTlsEvidenceStatus.STARTING,
-    -> copy(
-        state = ConnectionState.STARTING,
-        mode = EngineMode.NATIVE_STRATEGY_EVALUATION,
-    )
-
-    ExternalTlsEvidenceStatus.RUNNING -> copy(
-        state = ConnectionState.LOCAL_TUN_ACTIVE,
-        mode = EngineMode.NATIVE_STRATEGY_EVALUATION,
-    )
-
-    ExternalTlsEvidenceStatus.STOPPING -> copy(
-        state = ConnectionState.STOPPING,
-        mode = EngineMode.NATIVE_STRATEGY_EVALUATION,
-    )
-
-    ExternalTlsEvidenceStatus.IDLE,
-    ExternalTlsEvidenceStatus.COMPLETED,
-    ExternalTlsEvidenceStatus.ERROR,
-    -> this
+internal enum class PendingVpnRequest {
+    NONE,
+    CANCELLED,
+    TUNNEL,
+    EXTERNAL_TLS_EVIDENCE,
 }
-
-private fun Intent.toStrategyEvaluationEvent(): ConnectionEvent.StrategyEvaluationCompleted =
-    ConnectionEvent.StrategyEvaluationCompleted(
-        strategyId = getStringExtra(TunnelContract.EXTRA_STRATEGY_ID).orEmpty(),
-        segments = getIntExtra(TunnelContract.EXTRA_STRATEGY_SEGMENTS, 0),
-        splitOffset = getIntExtra(TunnelContract.EXTRA_STRATEGY_SPLIT_OFFSET, 0),
-        decision = getStringExtra(TunnelContract.EXTRA_STRATEGY_DECISION).orEmpty(),
-        reason = getStringExtra(TunnelContract.EXTRA_STRATEGY_REASON).orEmpty(),
-        baselineLatencyMillis = optionalNonNegativeLong(
-            TunnelContract.EXTRA_STRATEGY_BASELINE_LATENCY_MILLIS,
-        ),
-        strategyLatencyMillis = optionalNonNegativeLong(
-            TunnelContract.EXTRA_STRATEGY_LATENCY_MILLIS,
-        ),
-        recoveryLatencyMillis = optionalNonNegativeLong(
-            TunnelContract.EXTRA_STRATEGY_RECOVERY_LATENCY_MILLIS,
-        ),
-        latencyDeltaMillis = optionalLong(
-            TunnelContract.EXTRA_STRATEGY_LATENCY_DELTA_MILLIS,
-            missingValue = Long.MIN_VALUE,
-        ),
-        allowedStrategyLatencyMillis = optionalNonNegativeLong(
-            TunnelContract.EXTRA_STRATEGY_ALLOWED_LATENCY_MILLIS,
-        ),
-        baselineFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_BASELINE_FAILURE),
-        strategyFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_PHASE_FAILURE),
-        recoveryFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_RECOVERY_FAILURE),
-        uploadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_UPLOADED_BYTES, 0L),
-        downloadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES, 0L),
-        relayConnections = getLongExtra(TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS, 0L),
-        gateState = getStringExtra(TunnelContract.EXTRA_STRATEGY_GATE_STATE).orEmpty(),
-        cooldownUntilElapsedMillis = optionalNonNegativeLong(
-            TunnelContract.EXTRA_STRATEGY_COOLDOWN_UNTIL_MILLIS,
-        ),
-        nativeVersion = getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION),
-        abi = getStringExtra(TunnelContract.EXTRA_NATIVE_ABI),
-    )
-
-private fun EngineMode.toContractValue(): String = when (this) {
-    EngineMode.FOUNDATION -> TunnelContract.MODE_FOUNDATION
-    EngineMode.NATIVE_SELF_TEST -> TunnelContract.MODE_NATIVE_SELF_TEST
-    EngineMode.NATIVE_TCP_PROBE -> TunnelContract.MODE_NATIVE_TCP_PROBE
-    EngineMode.NATIVE_UDP_PROBE -> TunnelContract.MODE_NATIVE_UDP_PROBE
-    EngineMode.NATIVE_DNS_PROBE -> TunnelContract.MODE_NATIVE_DNS_PROBE
-    EngineMode.NATIVE_TLS_SPLIT_PROBE -> TunnelContract.MODE_NATIVE_TLS_SPLIT_PROBE
-    EngineMode.NATIVE_STRATEGY_EVALUATION ->
-        TunnelContract.MODE_NATIVE_STRATEGY_EVALUATION
-}
-
-private fun Intent.readEngineMode(): EngineMode = when (
-    getStringExtra(TunnelContract.EXTRA_ENGINE_MODE)
-) {
-    TunnelContract.MODE_NATIVE_SELF_TEST -> EngineMode.NATIVE_SELF_TEST
-    TunnelContract.MODE_NATIVE_TCP_PROBE -> EngineMode.NATIVE_TCP_PROBE
-    TunnelContract.MODE_NATIVE_UDP_PROBE -> EngineMode.NATIVE_UDP_PROBE
-    TunnelContract.MODE_NATIVE_DNS_PROBE -> EngineMode.NATIVE_DNS_PROBE
-    TunnelContract.MODE_NATIVE_TLS_SPLIT_PROBE -> EngineMode.NATIVE_TLS_SPLIT_PROBE
-    TunnelContract.MODE_NATIVE_STRATEGY_EVALUATION ->
-        EngineMode.NATIVE_STRATEGY_EVALUATION
-    else -> EngineMode.FOUNDATION
-}
-
-private fun Intent.optionalNonNegativeLong(name: String): Long? =
-    getLongExtra(name, -1L).takeIf { it >= 0L }
-
-private fun Intent.optionalLong(name: String, missingValue: Long): Long? =
-    getLongExtra(name, missingValue).takeIf { it != missingValue }
