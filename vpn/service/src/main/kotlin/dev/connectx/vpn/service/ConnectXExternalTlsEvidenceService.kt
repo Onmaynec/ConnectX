@@ -144,7 +144,7 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
         publishStatus(status = TunnelContract.STATUS_ERROR, error = message)
     }
 
-    override fun stopSession() = stopEvidenceAndService()
+    override fun stopSession(reason: String?) = stopEvidenceAndService(reason)
 
     override fun destroySession() {
         closeResources()
@@ -735,18 +735,17 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
         finishLifecycle()
     }
 
-    private fun stopEvidenceAndService() {
+    private fun stopEvidenceAndService(reason: String? = null) {
         PROCESS_EPOCH.compareAndSet(evidenceEpoch, evidenceEpoch + 1L)
         if (gateGeneration != null) enterCooldownAfterFailure()
         gateGeneration = null
         val cleanupError = closeResources()
-        if (cleanupError == null) {
+        if (cleanupError == null && reason == null) {
             publishStatus(status = TunnelContract.STATUS_STOPPED)
         } else {
             publishStatus(
                 status = TunnelContract.STATUS_ERROR,
-                error = "Ресурсы остановлены с ошибкой: " +
-                    (cleanupError.message ?: cleanupError::class.java.simpleName),
+                error = listOfNotNull(reason, cleanupError?.let { "Ресурсы остановлены с ошибкой: ${it.message ?: it::class.java.simpleName}" }).joinToString("; "),
             )
         }
         finishLifecycle()

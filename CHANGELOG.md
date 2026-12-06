@@ -10,6 +10,22 @@ All notable changes to ConnectX are documented in this file.
 - Execute the alpha.7 kit on a physical arm64 device and attach its validated bundle.
 - First strategy verified on a reproducible restricted network.
 
+## [0.4.0-alpha.1]
+
+### Исправлено
+
+- TCP relay: единый idle timeout для обоих направлений (60 с), отдельный дедлайн зависшей записи (15 с), абсолютный дедлайн SOCKS negotiation (10 с), закрытие обеих сторон при ошибке передачи, сохранение корректного half-close.
+- Bounded backlog, отказ сверх лимита 32 активных соединений по умолчанию, фиксированные буферы 32 КиБ на направление; агрегаты admission / idle / write / I/O failures.
+- Пассивный callback non-VPN INTERNET сетей в общем VPN lifecycle; изменения состава сетей останавливают текущую сессию с явной ошибкой. Старые callbacks после unregister не влияют на новый запуск.
+- Регрессии таймаутов, насыщения, медленного потребителя, одностороннего трафика, повторного соединения, topology replay и Android Wi-Fi loss/recovery при наличии подходящей сети.
+- Версия приложения `0.4.0-alpha.1`, versionCode `17`.
+
+### Ограничения
+
+- TEST-NET-only; нет прозрачного переноса TCP, автоматического reconnect и обычного пользовательского passthrough.
+- Физические Wi-Fi/LTE переходы, системный revoke и полноценный device benchmark не подтверждены.
+- Реализация #103 частичная до подтверждения всех сетевых переходов на physical ARM64.
+
 ## [0.3.0-alpha.9]
 
 ### Исправлено

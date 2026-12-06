@@ -34,6 +34,10 @@ ConnectX не выполняет MITM, не устанавливает поль�
 
 ## 4. Версии
 
+### v0.4.0-alpha.1 — Transport & Network Resilience
+
+Контроль idle и write-stall TCP, предел соединений и bounded backpressure, безопасная отмена при изменении набора non-VPN сетей, ручное восстановление. [Scope и ограничения](docs/roadmap/v0.4.0-alpha.1-scope.md). Physical Wi-Fi/LTE и network migration остаются открытыми в #103, production passthrough — в #79.
+
 ### v0.3.0-alpha.9 — Lifecycle & Resource Management
 
 Сериализованный владелец VPN-сессии, worker teardown с deadline и health propagation, 50-cycle накопительный FD gate. [Scope и ограничения](docs/roadmap/alpha9-scope.md). Не расширять маршрутизацию до готовности passthrough. Физическое устройство, battery, ViewModel и governance остаются отдельными проверяемыми задачами.

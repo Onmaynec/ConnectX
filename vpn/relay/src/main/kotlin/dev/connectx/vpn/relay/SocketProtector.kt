@@ -35,4 +35,8 @@ data class RelayStats(
     val udpUploadedBytes: Long = 0L,
     val udpDownloadedBytes: Long = 0L,
     val lastUdpError: String? = null,
+    val rejectedConnections: Long = 0L,
+    val tcpIdleTimeouts: Long = 0L,
+    val tcpWriteTimeouts: Long = 0L,
+    val tcpIoFailures: Long = 0L,
 )

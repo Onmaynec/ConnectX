@@ -7,9 +7,10 @@ import re
 import sys
 from pathlib import Path
 
-HEADER = "ConnectX v0.3.0-alpha.9 — physical device evidence bundle"
+HEADER = "ConnectX v0.4.0-alpha.1 — physical device evidence bundle"
 LEGACY_HEADERS = ("ConnectX v0.3.0-alpha.7 — physical device evidence bundle",
-                  "ConnectX v0.3.0-alpha.8 — physical device evidence bundle")
+                  "ConnectX v0.3.0-alpha.8 — physical device evidence bundle",
+                  "ConnectX v0.3.0-alpha.9 — physical device evidence bundle")
 ALLOWED_KEYS = [
     "schema_version",
     "source_commit",

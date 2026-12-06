@@ -10,9 +10,9 @@ ConnectX не является сервисом удалённого VPN и не
 
 ConnectX не выполняет MITM, не расшифровывает HTTPS, не устанавливает пользовательские сертификаты и не записывает содержимое трафика.
 
-## Текущая версия разработки: v0.3.0-alpha.9
+## Текущая версия разработки: v0.4.0-alpha.1
 
-Alpha.9 — Lifecycle & Resource Management: единый координатор VPN-сервисов, асинхронный teardown, terminal errors TUN workers, карантин незавершённых сессий и накопительный gate из 50 native TUN циклов. Режим TEST-NET и schema v3 сохранены.
+Alpha.1 — Transport & Network Resilience: TCP idle timeout 60 с на оба направления, дедлайн блокирующей записи 15 с, абсолютный deadline SOCKS negotiation 10 с, ограниченная очередь принятия соединений и агрегатные счётчики отказов. Пассивное наблюдение за доступными non-VPN INTERNET сетями безопасно останавливает лабораторную сессию при изменении их состава; новый запуск только вручную. Режим TEST-NET, schema v3 и 50-cycle lifecycle gate сохранены.
 
 ### Проверка TLS-стратегии
 
@@ -150,4 +150,4 @@ GitHub Actions выполняет изолированные gates:
 
 ## Статус релиза
 
-`v0.3.0-alpha.9` публикуется только после полного Android CI на exact `main` commit. Отдельные version-specific publisher workflows больше не используются: release activation, provenance verification и идемпотентная публикация выполняются общим guarded workflow.
+`v0.4.0-alpha.1` публикуется только после полного Android CI на exact `main` commit. Отдельные version-specific publisher workflows больше не используются: release activation, provenance verification и идемпотентная публикация выполняются общим guarded workflow.

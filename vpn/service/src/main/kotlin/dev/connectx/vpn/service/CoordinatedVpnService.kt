@@ -1,6 +1,7 @@
 package dev.connectx.vpn.service
 
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.util.Log
 import dev.connectx.vpn.api.TunnelContract
@@ -29,11 +30,12 @@ abstract class CoordinatedVpnService : VpnService() {
     private var commandStartId = 0
     private var cleanupFailed = false
     private var healthCheckScheduled = false
+    private var networkMonitor: UnderlyingNetworkMonitor? = null
 
     protected abstract fun showStartingNotification(intent: Intent?)
     protected abstract fun handleCommand(intent: Intent?)
     protected abstract fun rejectCommand(intent: Intent?, message: String)
-    protected abstract fun stopSession()
+    protected abstract fun stopSession(reason: String? = null)
     protected abstract fun destroySession()
     protected abstract fun ownsNativeSession(): Boolean
 
@@ -55,6 +57,23 @@ abstract class CoordinatedVpnService : VpnService() {
                     rejectCommand(request, "Другая VPN-сессия активна или очистка не завершена")
                     finishLifecycle()
                     return@enqueueSession
+                }
+                if (networkMonitor == null) {
+                    try {
+                        val connectivity = checkNotNull(getSystemService(ConnectivityManager::class.java))
+                        val monitor = UnderlyingNetworkMonitor(connectivity, ::enqueueSession) {
+                            if (VpnLifecycleCoordinator.owner.owns(this)) {
+                                stopSession("Изменилась доступность сетей. Запустите сессию заново.")
+                            }
+                        }
+                        networkMonitor = monitor
+                        monitor.start()
+                    } catch (error: Exception) {
+                        Log.e("ConnectXLifecycle", "Cannot monitor networks: ${error.javaClass.simpleName}")
+                        rejectCommand(request, "Не удалось начать наблюдение за состоянием сети")
+                        finishLifecycle()
+                        return@enqueueSession
+                    }
                 }
             }
             handleCommand(request)
@@ -83,6 +102,7 @@ abstract class CoordinatedVpnService : VpnService() {
                 val owner = VpnLifecycleCoordinator.owner
                 val unexpected = owner.owns(this)
                 try {
+                    closeNetworkMonitor()
                     destroySession()
                     if (unexpected) rejectCommand(null, "VPN-сервис завершён системой")
                 } finally {
@@ -124,10 +144,20 @@ abstract class CoordinatedVpnService : VpnService() {
 
     /** Call only from the serialized worker, after resources have been closed. */
     protected fun finishLifecycle() {
+        closeNetworkMonitor()
         VpnLifecycleCoordinator.owner.release(this, cleanupFailed)
         // stopSelfResult refuses a stale completion if Android has delivered a
         // newer onStartCommand. onDestroy removes the foreground notification.
         if (commandStartId != 0) stopSelfResult(commandStartId) else stopSelf()
+    }
+
+    private fun closeNetworkMonitor() {
+        val monitor = networkMonitor
+        networkMonitor = null
+        runCatching { monitor?.close() }.onFailure { error ->
+            Log.e("ConnectXLifecycle", "Network callback cleanup failed: ${error.javaClass.simpleName}")
+            recordCleanup(error)
+        }
     }
 
     private fun scheduleHealthCheck() {

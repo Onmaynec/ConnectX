@@ -45,6 +45,7 @@ class DeviceEvidenceBundleTest(unittest.TestCase):
     def test_alpha8_and_alpha9_bundle_is_accepted(self) -> None:
         for version in ("alpha.8", "alpha.9"):
             self.assertEqual([], validate(VALID.replace("alpha.7", version)))
+        self.assertEqual([], validate(VALID.replace("0.3.0-alpha.7", "0.4.0-alpha.1")))
 
     def test_collector_refuses_existing_directory_and_symlink(self) -> None:
         script = Path(__file__).resolve().parents[1] / "collect-alpha7-physical-evidence.sh"

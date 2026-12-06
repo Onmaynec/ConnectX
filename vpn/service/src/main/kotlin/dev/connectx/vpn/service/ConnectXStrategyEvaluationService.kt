@@ -102,7 +102,7 @@ class ConnectXStrategyEvaluationService : CoordinatedVpnService() {
         publishStatus(status = TunnelContract.STATUS_ERROR, error = message)
     }
 
-    override fun stopSession() = stopEvaluationAndService()
+    override fun stopSession(reason: String?) = stopEvaluationAndService(reason)
 
     override fun destroySession() {
         closeResources()
@@ -512,18 +512,17 @@ class ConnectXStrategyEvaluationService : CoordinatedVpnService() {
         finishLifecycle()
     }
 
-    private fun stopEvaluationAndService() {
+    private fun stopEvaluationAndService(reason: String? = null) {
         if (shouldEnterCooldownOnStop()) {
             enterCooldownAfterFailure()
         }
         val cleanupError = closeResources()
-        if (cleanupError == null) {
+        if (cleanupError == null && reason == null) {
             publishStatus(status = TunnelContract.STATUS_STOPPED)
         } else {
             publishStatus(
                 status = TunnelContract.STATUS_ERROR,
-                error = "Ресурсы остановлены с ошибкой: " +
-                    (cleanupError.message ?: cleanupError::class.java.simpleName),
+                error = listOfNotNull(reason, cleanupError?.let { "Ресурсы остановлены с ошибкой: ${it.message ?: it::class.java.simpleName}" }).joinToString("; "),
             )
         }
         finishLifecycle()

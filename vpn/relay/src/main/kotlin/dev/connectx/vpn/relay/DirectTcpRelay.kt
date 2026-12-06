@@ -35,7 +35,10 @@ class DirectTcpRelay(
     private val datagramSocketProtector: DatagramSocketProtector? = null,
     private val udpTargetResolver: UdpRelayTargetResolver? = null,
     private val connectTimeoutMillis: Int = DEFAULT_CONNECT_TIMEOUT_MILLIS,
-    maxConcurrentConnections: Int = DEFAULT_MAX_CONNECTIONS,
+    private val maxConcurrentConnections: Int = DEFAULT_MAX_CONNECTIONS,
+    private val tcpIdleTimeoutMillis: Long = DEFAULT_TCP_IDLE_TIMEOUT_MILLIS,
+    private val tcpWriteTimeoutMillis: Long = DEFAULT_TCP_WRITE_TIMEOUT_MILLIS,
+    private val handshakeTimeoutMillis: Int = DEFAULT_HANDSHAKE_TIMEOUT_MILLIS,
 ) : AutoCloseable {
     private val running = AtomicBoolean(false)
     private val connectionSlots = Semaphore(maxConcurrentConnections, true)
@@ -48,6 +51,10 @@ class DirectTcpRelay(
     private val activeConnectionCount = AtomicLong(0)
     private val acceptedConnectionCount = AtomicLong(0)
     private val failedConnectionCount = AtomicLong(0)
+    private val rejectedConnectionCount = AtomicLong(0)
+    private val tcpIdleTimeoutCount = AtomicLong(0)
+    private val tcpWriteTimeoutCount = AtomicLong(0)
+    private val tcpIoFailureCount = AtomicLong(0)
     private val uploadedByteCount = AtomicLong(0)
     private val downloadedByteCount = AtomicLong(0)
     private val udpAssociationCount = AtomicLong(0)
@@ -60,6 +67,10 @@ class DirectTcpRelay(
 
     init {
         require(maxConcurrentConnections in 1..256)
+        require(connectTimeoutMillis in 1..120_000)
+        require(tcpIdleTimeoutMillis in 1..3_600_000)
+        require(tcpWriteTimeoutMillis in 1..300_000)
+        require(handshakeTimeoutMillis in 1..120_000)
         require(
             (datagramSocketProtector == null) == (udpTargetResolver == null),
         ) {
@@ -77,7 +88,7 @@ class DirectTcpRelay(
 
         val serverSocket = ServerSocket().apply {
             reuseAddress = true
-            bind(InetSocketAddress(InetAddress.getByName(LOOPBACK_HOST), 0))
+            bind(InetSocketAddress(InetAddress.getByName(LOOPBACK_HOST), 0), maxConcurrentConnections)
         }
 
         serverSocketReference.set(serverSocket)
@@ -104,6 +115,10 @@ class DirectTcpRelay(
         udpDatagrams = udpDatagramCount.get(),
         udpUploadedBytes = udpUploadedByteCount.get(),
         udpDownloadedBytes = udpDownloadedByteCount.get(),
+        rejectedConnections = rejectedConnectionCount.get(),
+        tcpIdleTimeouts = tcpIdleTimeoutCount.get(),
+        tcpWriteTimeouts = tcpWriteTimeoutCount.get(),
+        tcpIoFailures = tcpIoFailureCount.get(),
     )
 
     internal fun activeWorkerCountForTest(): Int = activeWorkers.size
@@ -174,6 +189,7 @@ class DirectTcpRelay(
 
             if (!connectionSlots.tryAcquire()) {
                 failedConnectionCount.incrementAndGet()
+                rejectedConnectionCount.incrementAndGet()
                 client.closeQuietly()
                 continue
             }
@@ -192,6 +208,8 @@ class DirectTcpRelay(
             daemonThread("connectx-relay-client") {
                 try {
                     handleClient(client)
+                } catch (_: IOException) {
+                    if (running.get()) failedConnectionCount.incrementAndGet()
                 } finally {
                     activeSockets -= client
                     client.closeQuietly()
@@ -204,9 +222,10 @@ class DirectTcpRelay(
 
     private fun handleClient(client: Socket) {
         client.tcpNoDelay = true
-        client.soTimeout = HANDSHAKE_TIMEOUT_MILLIS
+        client.soTimeout = handshakeTimeoutMillis
 
-        val input = DataInputStream(client.getInputStream())
+        val handshake = HandshakeDeadlineInputStream(client, handshakeTimeoutMillis)
+        val input = DataInputStream(handshake)
         val output = DataOutputStream(client.getOutputStream())
         var requestAccepted = false
 
@@ -217,6 +236,7 @@ class DirectTcpRelay(
                 credentials = credentials,
             )
             val request = Socks5Protocol.readRequest(input)
+            handshake.finish()
             requestAccepted = true
 
             when (request.command) {
@@ -444,59 +464,88 @@ class DirectTcpRelay(
         client: Socket,
         outbound: Socket,
     ) {
+        // There is no unbounded application queue: each direction copies one
+        // fixed-size buffer and waits for its peer to accept it before reading more.
         val finished = CountDownLatch(2)
+        val activity = TcpFlowActivity()
+        val terminated = AtomicBoolean(false)
 
-        daemonThread("connectx-relay-upload") {
-            try {
-                copyStream(
-                    input = client.getInputStream(),
-                    output = outbound.getOutputStream(),
-                    byteCounter = uploadedByteCount,
-                )
-                outbound.shutdownOutputQuietly()
-            } finally {
-                finished.countDown()
+        fun abort(reason: TcpFlowEnd) {
+            if (!terminated.compareAndSet(false, true)) return
+            if (running.get()) {
+                when (reason) {
+                    TcpFlowEnd.IDLE -> tcpIdleTimeoutCount.incrementAndGet()
+                    TcpFlowEnd.WRITE_STALLED -> tcpWriteTimeoutCount.incrementAndGet()
+                    TcpFlowEnd.IO_FAILURE -> tcpIoFailureCount.incrementAndGet()
+                }
+                failedConnectionCount.incrementAndGet()
             }
-        }.start()
+            // Socket.close unblocks a blocking read or write in both directions.
+            // A failed copy is not a new SOCKS request: never append a reply to
+            // an already established byte stream.
+            client.closeQuietly()
+            outbound.closeQuietly()
+        }
 
-        daemonThread("connectx-relay-download") {
-            try {
-                copyStream(
-                    input = outbound.getInputStream(),
-                    output = client.getOutputStream(),
-                    byteCounter = downloadedByteCount,
-                )
-                client.shutdownOutputQuietly()
-            } finally {
-                finished.countDown()
-            }
-        }.start()
+        fun launch(name: String, source: Socket, destination: Socket, direction: Int, counter: AtomicLong) {
+            daemonThread(name) {
+                try {
+                    copyStream(source.getInputStream(), destination.getOutputStream(), counter, activity, direction)
+                    // EOF is a normal half-close, not a reason to kill a
+                    // response still travelling in the opposite direction.
+                    destination.shutdownOutputQuietly()
+                } catch (_: IOException) {
+                    abort(TcpFlowEnd.IO_FAILURE)
+                } finally {
+                    finished.countDown()
+                }
+            }.start()
+        }
 
+        launch("connectx-relay-upload", client, outbound, 0, uploadedByteCount)
+        launch("connectx-relay-download", outbound, client, 1, downloadedByteCount)
+
+        val pollMillis = minOf(RELAY_WAIT_SLICE_MILLIS, tcpIdleTimeoutMillis, tcpWriteTimeoutMillis)
         while (running.get()) {
-            if (finished.await(RELAY_WAIT_SLICE_MILLIS, TimeUnit.MILLISECONDS)) {
-                return
+            if (finished.await(pollMillis, TimeUnit.MILLISECONDS)) return
+            val reason = activity.expired(
+                System.nanoTime(),
+                TimeUnit.MILLISECONDS.toNanos(tcpIdleTimeoutMillis),
+                TimeUnit.MILLISECONDS.toNanos(tcpWriteTimeoutMillis),
+            )
+            if (reason != null) {
+                abort(reason)
+                // Keep the connection slot until both copy workers have
+                // exited. Closing sockets releases their blocking I/O.
             }
         }
+        client.closeQuietly()
+        outbound.closeQuietly()
+        finished.await()
     }
 
     private fun copyStream(
         input: InputStream,
         output: OutputStream,
         byteCounter: AtomicLong,
+        activity: TcpFlowActivity,
+        direction: Int,
     ) {
         val buffer = ByteArray(COPY_BUFFER_SIZE)
-        try {
-            while (running.get()) {
-                val read = input.read(buffer)
-                if (read < 0) return
-                if (read == 0) continue
+        while (running.get()) {
+            val read = input.read(buffer)
+            if (read < 0) return
+            if (read == 0) continue
 
+            activity.beginWrite(direction, System.nanoTime())
+            try {
                 output.write(buffer, 0, read)
                 output.flush()
                 byteCounter.addAndGet(read.toLong())
+                activity.progress(System.nanoTime())
+            } finally {
+                activity.endWrite(direction)
             }
-        } catch (_: IOException) {
-            // Closing either side is the normal way to cancel a blocking relay read.
         }
     }
 
@@ -523,7 +572,9 @@ class DirectTcpRelay(
         const val LOOPBACK_HOST = "127.0.0.1"
         const val DEFAULT_CONNECT_TIMEOUT_MILLIS = 10_000
         const val DEFAULT_MAX_CONNECTIONS = 32
-        const val HANDSHAKE_TIMEOUT_MILLIS = 10_000
+        const val DEFAULT_TCP_IDLE_TIMEOUT_MILLIS = 60_000L
+        const val DEFAULT_TCP_WRITE_TIMEOUT_MILLIS = 15_000L
+        const val DEFAULT_HANDSHAKE_TIMEOUT_MILLIS = 10_000
         const val STOP_WORKERS_TIMEOUT_MILLIS = 5_000L
         const val STOP_JOIN_SLICE_MILLIS = 250L
         const val RELAY_WAIT_SLICE_MILLIS = 250L
