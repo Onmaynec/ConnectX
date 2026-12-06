@@ -90,7 +90,7 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
         publishStatus(status = TunnelContract.STATUS_ERROR, error = message)
     }
 
-    override fun stopSession() = stopProbeAndService()
+    override fun stopSession(reason: String?) = stopProbeAndService(reason)
 
     override fun destroySession() {
         closeResources()
@@ -362,15 +362,14 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
         finishLifecycle()
     }
 
-    private fun stopProbeAndService() {
+    private fun stopProbeAndService(reason: String? = null) {
         val cleanupError = closeResources()
-        if (cleanupError == null) {
+        if (cleanupError == null && reason == null) {
             publishStatus(status = TunnelContract.STATUS_STOPPED)
         } else {
             publishStatus(
                 status = TunnelContract.STATUS_ERROR,
-                error = "Ресурсы остановлены с ошибкой: " +
-                    (cleanupError.message ?: cleanupError::class.java.simpleName),
+                error = listOfNotNull(reason, cleanupError?.let { "Ресурсы остановлены с ошибкой: ${it.message ?: it::class.java.simpleName}" }).joinToString("; "),
             )
         }
         finishLifecycle()
