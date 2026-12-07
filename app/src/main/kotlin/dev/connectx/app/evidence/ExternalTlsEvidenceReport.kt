@@ -220,7 +220,7 @@ private fun buildReportId(
 ): String {
     val canonical = listOf(
         "schema=3",
-        "version=0.4.0-alpha.1",
+        "version=0.4.0-alpha.2",
         "preset=${data.presetId}",
         "port=${data.targetPort ?: 443}",
         "device_class=${data.environment.deviceClass.name}",
@@ -264,7 +264,7 @@ private fun phaseReport(
 ).joinToString(",")
 
 private const val REPORT_HEADER =
-    "ConnectX v0.4.0-alpha.1 — TLS strategy evidence report"
+    "ConnectX v0.4.0-alpha.2 — TLS strategy evidence report"
 private const val MAX_REPORT_CHARS = 4_096
 private const val REPORT_ID_BYTES = 12
 

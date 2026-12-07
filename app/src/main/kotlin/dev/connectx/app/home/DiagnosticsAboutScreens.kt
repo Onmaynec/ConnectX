@@ -55,6 +55,7 @@ internal fun DiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { BackTitle("Диагностика", onBack) }
+        item { ConnectivityDiagnosticsCard(uiState.state) }
         item {
             InfoBanner(
                 title = "Локальный TEST-NET стенд",

@@ -301,6 +301,9 @@ jobs:
             dns \
             dev.connectx.app.NativeDnsProbeInstrumentedTest
           run_app_gate \
+            connectivity-diagnostics \
+            dev.connectx.app.ConnectivityDiagnosticsInstrumentedTest
+          run_app_gate \
             transport-network \
             dev.connectx.app.TransportNetworkInstrumentedTest
           run_app_gate \

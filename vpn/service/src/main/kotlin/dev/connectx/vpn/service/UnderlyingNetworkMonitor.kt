@@ -1,15 +1,16 @@
 package dev.connectx.vpn.service
 
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.RouteInfo
 
 /**
- * Uses a passive non-VPN INTERNET callback rather than a default-network
- * callback, which could mistake our own TUN for a physical handover. This is
- * intentionally conservative: changes to eligible network membership stop
- * the lab session; no hidden reconnection or network binding is attempted.
+ * Monitor eligible non-VPN networks, their per-link default routes and the
+ * observable app default. Android can hide the physical default behind a VPN;
+ * we never interpret the VPN appearing as a physical handover.
  */
 internal class UnderlyingNetworkMonitor(
     private val connectivity: ConnectivityManager,
@@ -21,18 +22,53 @@ internal class UnderlyingNetworkMonitor(
         .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         .build()
 
-    private val guard = NetworkTopologyGuard(snapshot())
-    // All guard/closed access after construction is on the lifecycle worker.
+    private val baseline = snapshot()
+    private val guard = NetworkTopologyGuard(baseline)
+    private val routeGuard = NetworkRouteGuard(
+        baseline.mapNotNull { network ->
+            connectivity.getLinkProperties(network)?.let { network to fingerprint(it) }
+        }.toMap(),
+        connectivity.activeNetwork?.takeIf { it in baseline },
+    )
     private var closed = false
     private var registered = false
+    private var defaultRegistered = false
+    private var invalidated = false
+
+    private fun invalidate(changed: Boolean) {
+        if (!closed && changed && !invalidated) {
+            invalidated = true
+            onChange()
+        }
+    }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = enqueue {
-            if (!closed && guard.available(network)) onChange()
+            if (!closed) invalidate(guard.available(network))
         }
 
         override fun onLost(network: Network) = enqueue {
-            if (!closed && guard.lost(network)) onChange()
+            if (!closed) invalidate(guard.lost(network))
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            val route = fingerprint(properties)
+            enqueue {
+                if (!closed && network in baseline) {
+                    invalidate(routeGuard.routeChanged(network, route))
+                }
+            }
+        }
+    }
+
+    private val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val eligible = isEligible(capabilities)
+            enqueue {
+                if (!closed && eligible && network in baseline) {
+                    invalidate(routeGuard.defaultChanged(network))
+                }
+            }
         }
     }
 
@@ -40,30 +76,58 @@ internal class UnderlyingNetworkMonitor(
         check(!registered && !closed)
         connectivity.registerNetworkCallback(request, callback)
         registered = true
-        // Close the registration/snapshot race even if a baseline network
-        // disappeared before Android could replay its initial callback.
-        if (guard.reconcile(snapshot())) {
-            enqueue { if (!closed) onChange() }
+        connectivity.registerDefaultNetworkCallback(defaultCallback)
+        defaultRegistered = true
+        // Reconcile the registration race without invoking stop inline: the
+        // current START command must finish its ownership/setup transaction.
+        val current = snapshot()
+        var changed = guard.reconcile(current)
+        for (network in current.intersect(baseline)) {
+            connectivity.getLinkProperties(network)?.let {
+                if (routeGuard.routeChanged(network, fingerprint(it))) changed = true
+            }
         }
+        if (routeGuard.defaultChanged(connectivity.activeNetwork?.takeIf { it in baseline })) changed = true
+        if (changed) enqueue { invalidate(true) }
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        if (registered) {
-            connectivity.unregisterNetworkCallback(callback)
-            registered = false
+        // If either unregister fails, still attempt the other. The owner
+        // quarantines cleanup failure; queued callbacks are already fenced.
+        try {
+            if (defaultRegistered) connectivity.unregisterNetworkCallback(defaultCallback)
+        } finally {
+            defaultRegistered = false
+            if (registered) {
+                try {
+                    connectivity.unregisterNetworkCallback(callback)
+                } finally {
+                    registered = false
+                }
+            }
         }
     }
 
     @Suppress("DEPRECATION")
     private fun snapshot(): Set<Network> = connectivity.allNetworks.filterTo(mutableSetOf()) { network ->
-        val capabilities = connectivity.getNetworkCapabilities(network) ?: return@filterTo false
-        // Match NetworkRequest.Builder's default capabilities as well as our
-        // explicit INTERNET / NOT_VPN selection; no SSID or IP collection.
+        connectivity.getNetworkCapabilities(network)?.let(::isEligible) == true
+    }
+
+    private fun isEligible(capabilities: NetworkCapabilities): Boolean =
         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-    }
+
+    // RouteInfo has value equality. Only default routes/interface are compared:
+    // DNS changes, local routes and ordering are not handovers. These values
+    // stay in memory and never enter a log, broadcast or diagnostic export.
+    private data class RouteFingerprint(val iface: String?, val defaults: Set<RouteInfo>)
+
+    private fun fingerprint(properties: LinkProperties) = RouteFingerprint(
+        properties.interfaceName,
+        properties.routes.filter { it.isDefaultRoute }.toSet(),
+    )
 }

@@ -171,7 +171,7 @@ internal fun statusTitle(uiState: ConnectionUiState): String = when (uiState.sta
     ConnectionState.STARTING -> "Запуск локального движка"
     ConnectionState.LOCAL_TUN_ACTIVE -> "Локальная обработка активна"
     ConnectionState.STOPPING -> "Остановка"
-    ConnectionState.ERROR -> "Ошибка запуска"
+    ConnectionState.ERROR -> "Ошибка соединения"
 }
 
 internal fun statusSubtitle(uiState: ConnectionUiState): String = when (uiState.state) {
@@ -183,7 +183,7 @@ internal fun statusSubtitle(uiState: ConnectionUiState): String = when (uiState.
         else -> "Выполняется изолированный TEST-NET Lab-режим"
     }
     ConnectionState.STOPPING -> "Закрытие TUN, relay и native ресурсов"
-    ConnectionState.ERROR -> uiState.errorMessage ?: "Не удалось запустить локальную обработку"
+    ConnectionState.ERROR -> uiState.errorMessage ?: "Не удалось выполнить локальную обработку"
 }
 
 internal fun engineModeTitle(mode: EngineMode): String = when (mode) {

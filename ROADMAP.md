@@ -34,6 +34,10 @@ ConnectX не выполняет MITM, не устанавливает поль�
 
 ## 4. Версии
 
+### v0.4.0-alpha.2 — Diagnostics & Connectivity
+
+Ручная DNS/TCP/TLS/HTTPS диагностика (#12), снимок сети Android и обнаружение наблюдаемых изменений default route/interface в прежнем наборе сетей (#103). [Scope и ограничения](docs/roadmap/v0.4.0-alpha.2-scope.md). Физические Wi-Fi/LTE переходы, недоступный приложению underlying default, IPv6-only диагностика и production passthrough не заявляются.
+
 ### v0.4.0-alpha.1 — Transport & Network Resilience
 
 Контроль idle и write-stall TCP, предел соединений и bounded backpressure, безопасная отмена при изменении набора non-VPN сетей, ручное восстановление. [Scope и ограничения](docs/roadmap/v0.4.0-alpha.1-scope.md). Physical Wi-Fi/LTE и network migration остаются открытыми в #103, production passthrough — в #79.

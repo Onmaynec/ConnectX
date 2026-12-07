@@ -10,6 +10,18 @@ All notable changes to ConnectX are documented in this file.
 - Execute the alpha.7 kit on a physical arm64 device and attach its validated bundle.
 - First strategy verified on a reproducible restricted network.
 
+## [0.4.0-alpha.2]
+
+### Добавлено
+- #12: снимок активной сети Android и ручная поэтапная прямая диагностика DNS A → TCP/443 → проверенный TLS → HTTPS HEAD; коды ошибок, длительность и обезличенный отчёт.
+- #103: остановка лабораторной сессии при наблюдаемом изменении default route/interface внутри неизменного набора доступных сетей. VPN default не интерпретируется как физическое переключение.
+- Тесты последовательности этапов, hostname/IP policy, loopback TLS trust/hostname, HEAD без перенаправлений, Android snapshot gate.
+
+### Безопасность
+- Однократный DNS, закреплённый публичный IPv4, дедлайны 5 с на этап, без учётных записей, редиректов, отключения проверки TLS или передачи в VPN.
+- Numeric/IP hostname отклоняется также после IDN normalization; отчёт не содержит hostname, IP, сертификатов или текста ответа.
+- Версия приложения `0.4.0-alpha.2`, versionCode `18`.
+
 ## [0.4.0-alpha.1]
 
 ### Исправлено

@@ -46,6 +46,11 @@ data class ExternalTlsEvidenceTarget private constructor(
             if (ascii.length !in 1..MAX_HOSTNAME_LENGTH || '.' !in ascii) {
                 return HostnameValidationResult.Rejected(TargetRejectionReason.INVALID_HOSTNAME_SYNTAX)
             }
+            // Check again after IDN normalization; reject shortened/numeric
+            // IPv4 spellings and numeric TLDs before any resolver call.
+            if (IPV4_LITERAL.matches(ascii) || ascii.substringAfterLast('.').let { it.isNotEmpty() && it.all(Char::isDigit) }) {
+                return HostnameValidationResult.Rejected(TargetRejectionReason.IP_LITERAL_NOT_ALLOWED)
+            }
             val labels = ascii.split('.')
             if (
                 labels.any { label ->

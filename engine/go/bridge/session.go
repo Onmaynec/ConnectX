@@ -30,7 +30,7 @@ const (
 	CodeStackInit      = 5
 )
 
-const bridgeReleaseVersion = "0.4.0-alpha.1"
+const bridgeReleaseVersion = "0.4.0-alpha.2"
 
 var upstreamCommit = "unknown"
 
