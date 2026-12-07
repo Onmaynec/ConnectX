@@ -75,7 +75,7 @@ test "$(sha256sum "$APK" | awk '{print $1}')" = "$APK_SHA256"
 (cd "$NATIVE_ROOT" && sha256sum --check metadata/SHA256SUMS.txt)
 
 cat > "$OUTPUT_DIR/DEVICE_EVIDENCE.txt" <<EOF
-ConnectX v0.4.0-alpha.1 — physical device evidence bundle
+ConnectX v0.4.0-alpha.2 — physical device evidence bundle
 schema_version=1
 source_commit=$SOURCE_COMMIT
 apk_sha256=$APK_SHA256

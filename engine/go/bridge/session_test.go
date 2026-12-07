@@ -17,7 +17,7 @@ func TestVersionContainsReleaseAndPinnedCommit(t *testing.T) {
 	t.Cleanup(func() { upstreamCommit = previous })
 
 	got := Version()
-	if !strings.HasPrefix(got, "connectx-go-bridge/0.4.0-alpha.1 upstream/") {
+	if !strings.HasPrefix(got, "connectx-go-bridge/0.4.0-alpha.2 upstream/") {
 		t.Fatalf("Version() = %q, expected alpha.9 release prefix", got)
 	}
 	if !strings.Contains(got, "test-commit") {

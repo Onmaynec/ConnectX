@@ -95,7 +95,7 @@ class NativeUdpProbeInstrumentedTest {
                 result.getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION).orEmpty(),
                 result.getStringExtra(TunnelContract.EXTRA_NATIVE_VERSION)
                     .orEmpty()
-                    .startsWith("connectx-go-bridge/0.4.0-alpha.1"),
+                    .startsWith("connectx-go-bridge/0.4.0-alpha.2"),
             )
             assertTrue(
                 result.getLongExtra(TunnelContract.EXTRA_PROBE_LATENCY_MILLIS, 0L) >= 1L,

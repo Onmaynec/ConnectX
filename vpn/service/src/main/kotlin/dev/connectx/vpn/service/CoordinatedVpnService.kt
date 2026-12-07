@@ -63,7 +63,7 @@ abstract class CoordinatedVpnService : VpnService() {
                         val connectivity = checkNotNull(getSystemService(ConnectivityManager::class.java))
                         val monitor = UnderlyingNetworkMonitor(connectivity, ::enqueueSession) {
                             if (VpnLifecycleCoordinator.owner.owns(this)) {
-                                stopSession("Изменилась доступность сетей. Запустите сессию заново.")
+                                stopSession("Изменилась доступность сетей или маршрут. Запустите сессию заново.")
                             }
                         }
                         networkMonitor = monitor
