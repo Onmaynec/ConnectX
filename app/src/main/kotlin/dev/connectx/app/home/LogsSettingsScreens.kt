@@ -1,20 +1,18 @@
 package dev.connectx.app.home
 
-import androidx.compose.foundation.background
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,86 +22,98 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.connectx.app.BuildConfig
-import dev.connectx.core.model.ConnectionUiState
+import dev.connectx.app.UiSessionStore
+import dev.connectx.app.journal.JournalEntry
+import dev.connectx.app.journal.JournalFilter
+import dev.connectx.app.journal.SessionJournal
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
-internal fun LogsScreen(uiState: ConnectionUiState) {
-    var selectedTab by rememberSaveable { mutableStateOf(0) }
-    val logs = remember(uiState) { buildUiLogs(uiState) }
+private fun JournalToggle() {
+    val context = LocalContext.current
+    ToggleRow(
+        title = "Журнал событий",
+        subtitle = "До ${SessionJournal.CAPACITY} событий в памяти. Отключение очищает журнал. Сохраняется только положение переключателя.",
+        checked = UiSessionStore.journal.enabled,
+        onChecked = { UiSessionStore.configureJournal(context, it) },
+    )
+}
+
+@Composable
+internal fun LogsScreen() {
+    val journal = UiSessionStore.journal
+    var filter by rememberSaveable { mutableStateOf(JournalFilter.ALL) }
+    val visible = journal.entries.filter(filter::matches)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { ScreenTitle("Логи") }
-        item {
-            SegmentedControl(
-                labels = listOf("Все", "Подключение", "Система"),
-                selected = selectedTab,
-                onSelect = { selectedTab = it },
-            )
-        }
-        item {
-            PreviewNotice(
-                "Лог-хранилище пока не подключено. Ниже отображается безопасная сводка текущего ConnectionUiState без URL, токенов и содержимого пакетов.",
-            )
-        }
-        item {
-            CxCard(contentPadding = 0.dp) {
-                logs.forEachIndexed { index, log ->
-                    LogRow(log)
-                    if (index != logs.lastIndex) {
-                        HorizontalDivider(color = CxColors.BorderSoft)
+        item { ScreenTitle("События") }
+        item { CxCard(contentPadding = 0.dp) { JournalToggle() } }
+        if (journal.enabled) {
+            item {
+                SegmentedControl(
+                    labels = JournalFilter.entries.map { it.title },
+                    selected = filter.ordinal,
+                    onSelect = { filter = JournalFilter.entries[it] },
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Показано ${visible.size} из ${journal.entries.size}", color = CxColors.TextMuted, fontSize = 12.sp)
+                    OutlinedButton(enabled = journal.entries.isNotEmpty(), onClick = journal::clear) {
+                        Text("Очистить всё")
                     }
                 }
             }
+            if (visible.isEmpty()) {
+                item {
+                    EmptyState(
+                        title = if (journal.entries.isEmpty()) "Событий пока нет" else "Нет совпадений",
+                        subtitle = "Здесь появятся новые события подключения и проверок. Адреса и содержимое трафика в журнал не попадают.",
+                    )
+                }
+            }
+            items(visible, key = { it.sequence }) { entry -> JournalRow(entry) }
         }
     }
 }
 
 @Composable
-internal fun LogRow(log: UiLogLine) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            text = log.time,
-            color = CxColors.TextMuted,
-            fontSize = 10.sp,
-            modifier = Modifier.size(width = 52.dp, height = 18.dp),
-        )
-        Box(
-            modifier = Modifier
-                .padding(top = 4.dp)
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(log.color),
-        )
-        Spacer(Modifier.size(10.dp))
-        Column(Modifier.weight(1f)) {
+private fun JournalRow(entry: JournalEntry) {
+    val time = remember(entry) { SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date(entry.timeMillis)) }
+    val details = listOfNotNull(
+        entry.mode?.let(::engineModeTitle),
+        entry.stage?.name,
+        entry.failure?.let(::failureTitle),
+        entry.httpStatus?.let { "HTTP $it" },
+        entry.durationMillis?.let { "$it мс" },
+    )
+    CxCard {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = log.title,
-                color = CxColors.Text,
-                fontSize = 12.sp,
+                entry.kind.title,
+                color = if (entry.kind.isError) CxColors.Red else CxColors.Text,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
             )
-            log.subtitle?.let { subtitle ->
-                Text(
-                    text = subtitle,
-                    color = CxColors.TextMuted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
-            }
+            Text(time, color = CxColors.TextMuted, fontSize = 12.sp)
         }
+        if (details.isNotEmpty()) Text(details.joinToString(" · "), color = CxColors.TextMuted, fontSize = 12.sp)
     }
 }
 
@@ -112,65 +122,54 @@ internal fun SettingsScreen(
     onDiagnostics: () -> Unit,
     openAbout: () -> Unit,
 ) {
-    var autostartPreview by rememberSaveable { mutableStateOf(false) }
-    var notificationsPreview by rememberSaveable { mutableStateOf(true) }
-    var nativeDiagnosticsPreview by rememberSaveable { mutableStateOf(true) }
-
+    val context = LocalContext.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { ScreenTitle("Настройки") }
-        item {
-            PreviewNotice(
-                "Переключатели этого раздела пока являются UI preview и не сохраняются в DataStore. Реальная native диагностика доступна отдельной строкой ниже.",
-            )
-        }
+        item { CxCard(contentPadding = 0.dp) { JournalToggle() } }
         item {
             CxCard(contentPadding = 0.dp) {
-                ToggleRow(
-                    title = "Автозапуск",
-                    subtitle = "Запускать ConnectX при старте системы",
-                    checked = autostartPreview,
-                    onChecked = { autostartPreview = it },
-                )
+                SettingRow("Уведомления", "Настройки Android") {
+                    context.openSetting(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
                 HorizontalDivider(color = CxColors.BorderSoft)
-                ToggleRow(
-                    title = "Постоянное уведомление",
-                    subtitle = "Показывать состояние обработки",
-                    checked = notificationsPreview,
-                    onChecked = { notificationsPreview = it },
-                )
-                HorizontalDivider(color = CxColors.BorderSoft)
-                ToggleRow(
-                    title = "Native диагностика",
-                    subtitle = "Показывать подробные локальные проверки",
-                    checked = nativeDiagnosticsPreview,
-                    onChecked = { nativeDiagnosticsPreview = it },
-                )
-            }
-        }
-        item {
-            CxCard(contentPadding = 0.dp) {
-                SettingRow("Режим сети", "Auto") { }
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("Обновления", "GitHub Releases") { }
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("Язык", "Система") { }
-            }
-        }
-        item {
-            CxCard(contentPadding = 0.dp) {
-                SettingRow("Диагностика движка", "Открыть", onDiagnostics)
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("GitHub", "Onmaynec/ConnectX") { }
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("Лицензия", "Открыть") { }
+                SettingRow("Диагностика сети и движка", "Открыть", onDiagnostics)
                 HorizontalDivider(color = CxColors.BorderSoft)
                 SettingRow("О ConnectX", "v${BuildConfig.VERSION_NAME}", openAbout)
             }
         }
+        item { ProjectLinks() }
+    }
+}
+
+@Composable
+internal fun ProjectLinks() {
+    val context = LocalContext.current
+    fun open(path: String) {
+        context.openSetting(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Onmaynec/ConnectX$path")))
+    }
+    CxCard(contentPadding = 0.dp) {
+        SettingRow("Обновления", "GitHub Releases") { open("/releases") }
+        HorizontalDivider(color = CxColors.BorderSoft)
+        SettingRow("Исходный код", "GitHub") { open("") }
+        HorizontalDivider(color = CxColors.BorderSoft)
+        SettingRow("Сообщить об ошибке", "Issues") { open("/issues") }
+        HorizontalDivider(color = CxColors.BorderSoft)
+        SettingRow("Сторонние компоненты", "Лицензии") { open("/blob/main/THIRD_PARTY_NOTICES.md") }
+    }
+}
+
+private fun android.content.Context.openSetting(intent: Intent) {
+    try {
+        startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        Toast.makeText(this, "Нет приложения для открытия ссылки или настройки", Toast.LENGTH_SHORT).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(this, "Android ограничил доступ", Toast.LENGTH_SHORT).show()
     }
 }
 

@@ -34,6 +34,10 @@ ConnectX не выполняет MITM, не устанавливает поль�
 
 ## 4. Версии
 
+### v0.4.0-alpha.3 — Live Diagnostics & Private Journal
+
+Поэтапная проверка с отменой, обезличенный отчёт с привязкой к сборке и [процедура измерения на телефоне](docs/operations/direct-https-evidence.md) (#120). Журнал в памяти по выбору пользователя и отображение реального профиля TUN (#109). [Границы выпуска](docs/roadmap/v0.4.0-alpha.3-scope.md).
+
 ### v0.4.0-alpha.2 — Diagnostics & Connectivity
 
 Ручная DNS/TCP/TLS/HTTPS диагностика (#12), снимок сети Android и обнаружение наблюдаемых изменений default route/interface в прежнем наборе сетей (#103). [Scope и ограничения](docs/roadmap/v0.4.0-alpha.2-scope.md). Физические Wi-Fi/LTE переходы, недоступный приложению underlying default, IPv6-only диагностика и production passthrough не заявляются.

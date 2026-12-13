@@ -1,5 +1,6 @@
 package dev.connectx.app.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,8 @@ fun HomeScreen(
     var detail by rememberSaveable { mutableStateOf(DetailScreen.NONE) }
     var selectedMode by rememberSaveable { mutableStateOf("Smart") }
     var selectedStrategy by rememberSaveable { mutableStateOf("Auto") }
+
+    BackHandler(enabled = detail != DetailScreen.NONE) { detail = DetailScreen.NONE }
 
     Scaffold(
         containerColor = CxColors.Background,
@@ -74,6 +77,7 @@ fun HomeScreen(
                     )
 
                     DetailScreen.DIAGNOSTICS -> DiagnosticsScreen(
+                        visible = detail == DetailScreen.DIAGNOSTICS,
                         uiState = uiState,
                         onBack = { detail = DetailScreen.NONE },
                         onNativeSelfTest = onNativeSelfTest,
@@ -106,9 +110,9 @@ fun HomeScreen(
                             openQuickActions = { detail = DetailScreen.QUICK_ACTIONS },
                         )
 
-                        Destination.ROUTES -> RoutesScreen()
+                        Destination.ROUTES -> RoutesScreen(uiState)
                         Destination.STATS -> StatisticsScreen(uiState)
-                        Destination.LOGS -> LogsScreen(uiState)
+                        Destination.LOGS -> LogsScreen()
                         Destination.SETTINGS -> SettingsScreen(
                             onDiagnostics = { detail = DetailScreen.DIAGNOSTICS },
                             openAbout = { detail = DetailScreen.ABOUT },

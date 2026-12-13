@@ -6,6 +6,7 @@ import dev.connectx.strategy.api.TargetResolutionResult
 import java.net.InetAddress
 import kotlin.math.max
 
+internal enum class ProbeNetwork { WIFI, CELLULAR, ETHERNET, OTHER, UNKNOWN }
 internal enum class ProbeStage { DNS, TCP, TLS, HTTPS }
 internal enum class ProbeOutcome { PASSED, FAILED, NOT_RUN }
 internal enum class ProbeFailure {
@@ -26,10 +27,18 @@ internal data class ProbeStep(
 internal data class ConnectivityReport(
     val steps: List<ProbeStep>,
     val httpStatus: Int? = null,
+    val network: ProbeNetwork = ProbeNetwork.UNKNOWN,
+    val build: ProbeBuild? = null,
 ) {
     fun redactedText(): String = buildString {
-        appendLine("ConnectX connectivity report schema=1")
+        appendLine("ConnectX connectivity report schema=2")
         appendLine("scope=direct_https_not_vpn")
+        appendLine("source_commit=${build?.sourceCommit ?: "-"}")
+        appendLine("apk_sha256=${build?.apkSha256 ?: "-"}")
+        appendLine("device_class=${build?.environment?.deviceClass?.name ?: "UNKNOWN"}")
+        appendLine("android_api=${build?.environment?.androidApi ?: "-"}")
+        appendLine("abi_family=${build?.environment?.abiFamily?.name ?: "UNKNOWN"}")
+        appendLine("transport=${network.name}")
         for (step in steps) {
             appendLine("${step.stage.name}=${step.outcome.name};ms=${step.durationMillis ?: "-"};reason=${step.failure?.name ?: "-"}")
         }
@@ -39,6 +48,8 @@ internal data class ConnectivityReport(
 }
 
 internal interface ProbeTransport : AutoCloseable {
+    val networkType: ProbeNetwork get() = ProbeNetwork.UNKNOWN
+    fun cancel() = Unit
     fun resolve(host: String): List<InetAddress>
     fun connect(target: ExternalTlsEvidenceTarget)
     fun handshake(host: String)
@@ -51,7 +62,10 @@ internal class ConnectivityProbe(
     private val open: () -> ProbeTransport,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    fun run(rawHostname: String): ConnectivityReport {
+    fun run(
+        rawHostname: String,
+        onStage: (ProbeStage, List<ProbeStep>) -> Unit = { _, _ -> },
+    ): ConnectivityReport {
         val validation = ExternalTlsEvidenceTarget.validateHostname(rawHostname)
         if (validation !is HostnameValidationResult.Valid) {
             return failedAtStart(ProbeFailure.INVALID_HOST)
@@ -61,12 +75,17 @@ internal class ConnectivityProbe(
         var httpStatus: Int? = null
         var live: ProbeTransport? = null
         var target: ExternalTlsEvidenceTarget? = null
+        var network = ProbeNetwork.UNKNOWN
         try {
             for (stage in ProbeStage.entries) {
+                onStage(stage, steps.toList())
                 val started = clock()
                 try {
                     if (Thread.currentThread().isInterrupted) throw ProbeException(ProbeFailure.CANCELLED)
-                    if (stage == ProbeStage.DNS) live = open()
+                    if (stage == ProbeStage.DNS) {
+                        live = open()
+                        network = live.networkType
+                    }
                     val transport = checkNotNull(live)
                     transport.verifyNetwork()
                     when (stage) {
@@ -88,13 +107,25 @@ internal class ConnectivityProbe(
                     steps += ProbeStep(stage, ProbeOutcome.PASSED, max(0, clock() - started))
                 } catch (error: Exception) {
                     httpStatus = null
-                    val failure = when (error) {
+                    val original = when (error) {
                         is ProbeException -> error.failure
                         is InterruptedException -> {
                             Thread.currentThread().interrupt()
                             ProbeFailure.CANCELLED
                         }
                         else -> ProbeFailure.INTERNAL
+                    }
+                    // If Android changed the network during a failed operation,
+                    // do not attribute the socket failure to the endpoint.
+                    val failure = when {
+                        Thread.currentThread().isInterrupted -> ProbeFailure.CANCELLED
+                        original == ProbeFailure.NETWORK_CHANGED || original == ProbeFailure.CANCELLED -> original
+                        else -> {
+                            val recheck = runCatching { live?.verifyNetwork() }.exceptionOrNull()
+                            (recheck as? ProbeException)?.failure?.takeIf {
+                                it == ProbeFailure.NETWORK_CHANGED || it == ProbeFailure.CANCELLED
+                            } ?: original
+                        }
                     }
                     steps += ProbeStep(stage, ProbeOutcome.FAILED, max(0, clock() - started), failure)
                     break
@@ -107,7 +138,7 @@ internal class ConnectivityProbe(
         for (stage in ProbeStage.entries.drop(steps.size)) {
             steps += ProbeStep(stage, ProbeOutcome.NOT_RUN)
         }
-        return ConnectivityReport(steps.toList(), httpStatus)
+        return ConnectivityReport(steps.toList(), httpStatus, network)
     }
 
     private fun failedAtStart(reason: ProbeFailure) = ConnectivityReport(

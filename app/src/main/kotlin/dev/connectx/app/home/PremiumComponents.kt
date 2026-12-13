@@ -3,6 +3,8 @@ package dev.connectx.app.home
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -142,6 +144,7 @@ internal fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -160,7 +163,7 @@ internal fun ToggleRow(
         }
         CxSwitch(
             checked = checked,
-            onChecked = onChecked,
+            onChecked = null,
         )
     }
 }
@@ -168,7 +171,7 @@ internal fun ToggleRow(
 @Composable
 internal fun CxSwitch(
     checked: Boolean,
-    onChecked: (Boolean) -> Unit,
+    onChecked: ((Boolean) -> Unit)?,
 ) {
     Switch(
         checked = checked,
@@ -341,71 +344,6 @@ internal fun SelectionCard(
                     text = "✓",
                     color = Color.White,
                     fontSize = 11.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun AppRouteRow(
-    app: RouteApp,
-    enabled: Boolean,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CxColors.Surface)
-            .border(1.dp, CxColors.BorderSoft, RoundedCornerShape(14.dp))
-            .clickable { onChange(!enabled) }
-            .padding(13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(CxColors.SurfaceRaised),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = app.monogram,
-                color = CxColors.Purple,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        Spacer(Modifier.size(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = app.name,
-                color = CxColors.Text,
-                fontSize = 13.sp,
-            )
-            Text(
-                text = app.group,
-                color = CxColors.TextMuted,
-                fontSize = 10.sp,
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (enabled) CxColors.Purple else CxColors.SurfaceRaised)
-                .border(
-                    width = 1.dp,
-                    color = if (enabled) CxColors.Purple else CxColors.Border,
-                    shape = RoundedCornerShape(6.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (enabled) {
-                Text(
-                    text = "✓",
-                    color = Color.White,
-                    fontSize = 12.sp,
                 )
             }
         }

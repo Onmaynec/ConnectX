@@ -23,18 +23,25 @@ import javax.net.ssl.SSLSocket
 
 /** Direct, manually triggered diagnostics; pins all stages to the same Android Network. */
 internal class AndroidProbeTransport(private val connectivity: ConnectivityManager) : ProbeTransport {
-    private val network: Network = connectivity.activeNetwork
-        ?.takeIf { eligible(connectivity.getNetworkCapabilities(it)) }
+    private val network: Network = connectivity.activeNetwork ?: throw ProbeException(ProbeFailure.NO_NETWORK)
+    override val networkType = classify(connectivity.getNetworkCapabilities(network))
         ?: throw ProbeException(ProbeFailure.NO_NETWORK)
     private val deadlines = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "connectx-diagnostic-deadline").apply { isDaemon = true }
     }
-    private var rawSocket: Socket? = null
+    @Volatile private var rawSocket: Socket? = null
+    private val cancelled = AtomicBoolean(false)
     private var tlsSocket: SSLSocket? = null
 
+    override fun cancel() {
+        cancelled.set(true)
+        // Interrupt alone cannot release a blocking socket read. Keep close off the Looper.
+        runCatching { deadlines.execute { runCatching { rawSocket?.close() } } }
+    }
+
     override fun verifyNetwork() {
-        if (Thread.currentThread().isInterrupted) throw ProbeException(ProbeFailure.CANCELLED)
-        if (connectivity.activeNetwork != network || !eligible(connectivity.getNetworkCapabilities(network))) {
+        if (cancelled.get() || Thread.currentThread().isInterrupted) throw ProbeException(ProbeFailure.CANCELLED)
+        if (connectivity.activeNetwork != network || classify(connectivity.getNetworkCapabilities(network)) != networkType) {
             throw ProbeException(ProbeFailure.NETWORK_CHANGED)
         }
     }
@@ -80,6 +87,7 @@ internal class AndroidProbeTransport(private val connectivity: ConnectivityManag
         try {
             val socket = network.socketFactory.createSocket()
             rawSocket = socket
+            verifyNetwork()
             socket.soTimeout = TIMEOUT_MILLIS.toInt()
             // The policy has already validated and selected exactly one IPv4.
             // Construct InetAddress from bytes; do not resolve a second time.
@@ -153,10 +161,17 @@ internal class AndroidProbeTransport(private val connectivity: ConnectivityManag
 
     private companion object {
         const val TIMEOUT_MILLIS = 5_000L
-        fun eligible(caps: NetworkCapabilities?): Boolean =
-            caps != null &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+        fun classify(caps: NetworkCapabilities?): ProbeNetwork? {
+            if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            ) return null
+            return when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> ProbeNetwork.WIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> ProbeNetwork.CELLULAR
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> ProbeNetwork.ETHERNET
+                else -> ProbeNetwork.OTHER
+            }
+        }
     }
 }
