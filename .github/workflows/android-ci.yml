@@ -225,6 +225,21 @@ jobs:
           "$ADB" shell getprop ro.product.cpu.abi
           "$ADB" shell getprop ro.build.version.sdk
 
+      - name: Keep the disposable emulator on Wi-Fi for fixed-network tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The image can request mobile data in the background and switch
+          # defaults mid-session. A real handover correctly stops the VPN.
+          # Select only the emulator created above, never a USB device.
+          ADB="$ANDROID_SDK_ROOT/platform-tools/adb"
+          # A data preference alone still allows the system image to
+          # establish cellular networks. Turn the radio off, then opt Wi-Fi in.
+          "$ADB" -e shell cmd connectivity airplane-mode enable
+          test "$("$ADB" -e shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          sleep 5
+          "$ADB" -e shell svc wifi enable
+
       - name: Run isolated strategy, evidence, JNI, TCP, UDP and DNS gates
         shell: bash
         run: |
@@ -260,8 +275,14 @@ jobs:
           run_app_gate() {
             local name="$1"
             local class_name="$2"
+            local options=()
+            if [[ "$name" == lifecycle-soak ]]; then
+              options+=("-Pandroid.testInstrumentationRunnerArguments.requireWifiOnly=true")
+            fi
+            # Cache host-side Gradle work only. Each gate still has a
+            # separate instrumentation invocation, process reset and report.
             set +e
-            gradle --no-daemon \
+            gradle --daemon "${options[@]}" \
               :app:connectedDebugAndroidTest \
               -Pandroid.testInstrumentationRunnerArguments.class="$class_name"
             local status=$?
@@ -288,7 +309,7 @@ jobs:
             external-tls-evidence \
             dev.connectx.app.ExternalTlsEvidenceInstrumentedTest
 
-          gradle --no-daemon :vpn:nativebridge:connectedDebugAndroidTest
+          gradle --daemon :vpn:nativebridge:connectedDebugAndroidTest
           reset_vpn_process
 
           run_app_gate \
@@ -304,11 +325,19 @@ jobs:
             connectivity-diagnostics \
             dev.connectx.app.ConnectivityDiagnosticsInstrumentedTest
           run_app_gate \
-            transport-network \
-            dev.connectx.app.TransportNetworkInstrumentedTest
-          run_app_gate \
             lifecycle-soak \
             dev.connectx.app.NativeLifecycleSoakInstrumentedTest
+
+          # Keep the original loss/recovery gate with both radios available.
+          # Run it last so network revalidation cannot perturb the FD baseline.
+          "$ADB" -e shell cmd connectivity airplane-mode disable
+          test "$("$ADB" -e shell settings get global airplane_mode_on | tr -d '\r')" = 0
+          "$ADB" -e shell svc wifi enable
+          "$ADB" -e shell svc data enable
+          sleep 20
+          run_app_gate \
+            transport-network \
+            dev.connectx.app.TransportNetworkInstrumentedTest
 
       - name: Collect emulator diagnostics
         if: always()

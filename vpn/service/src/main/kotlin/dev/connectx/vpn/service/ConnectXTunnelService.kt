@@ -220,7 +220,7 @@ class ConnectXTunnelService : CoordinatedVpnService() {
         .addAddress(LOCAL_TUN_ADDRESS, LOCAL_TUN_PREFIX)
         // Strategy alpha intentionally keeps only TEST-NET-1. Ordinary
         // application traffic cannot enter the lab strategy path.
-        .addRoute(TEST_ROUTE, TEST_ROUTE_PREFIX)
+        .addRoute(TunnelContract.TEST_ROUTE, TunnelContract.TEST_ROUTE_PREFIX)
         .setBlocking(false)
         .establish()
         ?: error("Android не создал локальный TUN-интерфейс")
@@ -1010,8 +1010,6 @@ class ConnectXTunnelService : CoordinatedVpnService() {
         const val DEFAULT_MTU = 1500
         const val LOCAL_TUN_ADDRESS = "10.222.0.2"
         const val LOCAL_TUN_PREFIX = 32
-        const val TEST_ROUTE = "192.0.2.0"
-        const val TEST_ROUTE_PREFIX = 24
         const val RELAY_HOST = "127.0.0.1"
         const val IPV4_ANY_HOST = "0.0.0.0"
 

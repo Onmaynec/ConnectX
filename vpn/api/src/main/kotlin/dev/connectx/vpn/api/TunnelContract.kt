@@ -1,6 +1,9 @@
 package dev.connectx.vpn.api
 
 object TunnelContract {
+    const val TEST_ROUTE = "192.0.2.0"
+    const val TEST_ROUTE_PREFIX = 24
+
     const val ACTION_START = "dev.connectx.action.START_LOCAL_TUNNEL"
     const val ACTION_STOP = "dev.connectx.action.STOP_LOCAL_TUNNEL"
     const val ACTION_STATUS = "dev.connectx.action.LOCAL_TUNNEL_STATUS"

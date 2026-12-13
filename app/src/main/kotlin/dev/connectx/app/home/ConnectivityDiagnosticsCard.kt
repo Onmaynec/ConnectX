@@ -2,10 +2,13 @@ package dev.connectx.app.home
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,46 +25,68 @@ import androidx.compose.ui.unit.dp
 import dev.connectx.app.connectivity.*
 import dev.connectx.core.model.ConnectionState
 import dev.connectx.strategy.api.ExternalTlsEvidencePreset
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.Future
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import dev.connectx.app.UiSessionStore
+import dev.connectx.app.journal.JournalKind
+
+internal class DirectDiagnostics(
+    val manager: ConnectivityManager,
+    val probe: ProbeController,
+    val enabled: Boolean,
+    private val input: MutableState<String>,
+) {
+    var hostname: String by input
+}
+
+// Scope work to the diagnostics destination. LazyColumn can dispose a card on scroll.
+@Composable
+internal fun rememberDirectDiagnostics(visible: Boolean, state: ConnectionState): DirectDiagnostics {
+    val context = LocalContext.current.applicationContext
+    val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle
+    val manager = remember(context) { checkNotNull(context.getSystemService(ConnectivityManager::class.java)) }
+    val input = remember { mutableStateOf("") }
+    val controller = remember(manager) {
+        val handler = Handler(Looper.getMainLooper())
+        var cachedBuild: ProbeBuild? = null
+        ProbeController(
+            open = { AndroidProbeTransport(manager) },
+            post = { action -> handler.post { action() } },
+            build = {
+                cachedBuild ?: ProbeBuild.read(context).also { if (it.apkSha256 != null) cachedBuild = it }
+            },
+            onResult = { UiSessionStore.journal.record(it) },
+            onCancelled = { UiSessionStore.journal.record(JournalKind.DIRECT_CANCELLED) },
+        )
+    }
+    val enabled = visible && state in setOf(ConnectionState.OFF, ConnectionState.ERROR)
+    DisposableEffect(controller, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) controller.cancel()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            controller.close()
+        }
+    }
+    DisposableEffect(controller, enabled) {
+        if (!enabled) {
+            controller.cancel()
+            controller.clearResult()
+        }
+        onDispose { }
+    }
+    return DirectDiagnostics(manager, controller, enabled, input)
+}
 
 @Composable
-internal fun ConnectivityDiagnosticsCard(state: ConnectionState) {
+internal fun ConnectivityDiagnosticsCard(direct: DirectDiagnostics) {
     val context = LocalContext.current.applicationContext
-    val manager = remember(context) { checkNotNull(context.getSystemService(ConnectivityManager::class.java)) }
-    val handler = remember { Handler(Looper.getMainLooper()) }
-    val worker = remember {
-        ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1)) { task ->
-            Thread(task, "connectx-direct-diagnostics").apply { isDaemon = true }
-        }
-    }
-    var snapshot by remember { mutableStateOf(NetworkSnapshot.read(manager)) }
-    var hostname by remember { mutableStateOf("") }
-    var report by remember { mutableStateOf<ConnectivityReport?>(null) }
-    var running by remember { mutableStateOf(false) }
-    var generation by remember { mutableLongStateOf(0) }
-    var future by remember { mutableStateOf<Future<*>?>(null) }
-    val enabled = state in setOf(ConnectionState.OFF, ConnectionState.ERROR)
-
-    fun cancel() {
-        generation++
-        future?.cancel(true)
-        future = null
-        worker.purge()
-        running = false
-    }
-
-    DisposableEffect(worker) {
-        onDispose {
-            cancel()
-            worker.shutdownNow()
-        }
-    }
-    LaunchedEffect(enabled) {
-        if (!enabled) cancel()
-        snapshot = NetworkSnapshot.read(manager)
+    val probe = direct.probe
+    val view = probe.state
+    val enabled = direct.enabled
+    val running = view.stage != null
+    var snapshot by remember(direct.manager, view.report, enabled) {
+        mutableStateOf(NetworkSnapshot.read(direct.manager))
     }
 
     CxCard {
@@ -72,7 +97,7 @@ internal fun ConnectivityDiagnosticsCard(state: ConnectionState) {
             DiagnosticLine("Проверка ОС", snapshot.validated)
             DiagnosticLine("Тарифицируемая", snapshot.metered)
             DiagnosticLine("Маршрут по умолчанию", snapshot.defaultRoute)
-            OutlinedButton(onClick = { snapshot = NetworkSnapshot.read(manager) }) {
+            OutlinedButton(onClick = { snapshot = NetworkSnapshot.read(direct.manager) }) {
                 Text("Обновить состояние")
             }
             Text("Прямая диагностика HTTPS", color = CxColors.Text, fontWeight = FontWeight.SemiBold)
@@ -84,15 +109,15 @@ internal fun ConnectivityDiagnosticsCard(state: ConnectionState) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ExternalTlsEvidencePreset.entries.filter { it.hostname != null }.forEach { preset ->
                     OutlinedButton(
-                        onClick = { hostname = checkNotNull(preset.hostname); report = null },
+                        onClick = { direct.hostname = checkNotNull(preset.hostname); probe.clearResult() },
                         enabled = enabled && !running,
                         modifier = Modifier.weight(1f),
                     ) { Text(preset.displayName) }
                 }
             }
             OutlinedTextField(
-                value = hostname,
-                onValueChange = { hostname = it.take(253); report = null },
+                value = direct.hostname,
+                onValueChange = { direct.hostname = it.take(253); probe.clearResult() },
                 label = { Text("Публичный домен") },
                 singleLine = true,
                 enabled = enabled && !running,
@@ -101,43 +126,41 @@ internal fun ConnectivityDiagnosticsCard(state: ConnectionState) {
             if (!enabled) Text("Остановите лабораторную сессию перед прямой проверкой.", color = CxColors.TextMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    enabled = enabled && !running && hostname.isNotBlank(),
-                    onClick = {
-                        generation++
-                        val token = generation
-                        val input = hostname
-                        running = true
-                        report = null
-                        future = runCatching {
-                            worker.submit {
-                                val result = ConnectivityProbe({ AndroidProbeTransport(manager) }).run(input)
-                                handler.post {
-                                    if (generation == token) {
-                                        report = result
-                                        running = false
-                                        future = null
-                                        snapshot = NetworkSnapshot.read(manager)
-                                    }
-                                }
-                            }
-                        }.getOrElse {
-                            running = false
-                            null
-                        }
-                    },
-                ) { Text(if (running) "Выполняется…" else "Проверить") }
-                if (running) OutlinedButton(onClick = { cancel() }) { Text("Отмена") }
+                    enabled = enabled && !running && direct.hostname.isNotBlank(),
+                    onClick = { probe.start(direct.hostname) },
+                ) { Text(if (running) "Проверка…" else "Проверить") }
+                if (running) OutlinedButton(onClick = probe::cancel) { Text("Отмена") }
             }
-            report?.let { result ->
+            if (view.cancelled) Text("Проверка отменена", color = CxColors.TextMuted)
+            if (view.unavailable) Text("Не удалось завершить проверку. Повторите запуск.", color = CxColors.Red)
+            view.stage?.let { stage ->
+                view.completed.forEach { DiagnosticLine(it.stage.name, "Готово · ${it.durationMillis} мс") }
+                DiagnosticLine(stage.name, "Выполняется…")
+            }
+            view.report?.let { result ->
+                val network = when (result.network) {
+                    ProbeNetwork.WIFI -> "Wi-Fi"
+                    ProbeNetwork.CELLULAR -> "Мобильная сеть"
+                    ProbeNetwork.ETHERNET -> "Ethernet"
+                    ProbeNetwork.OTHER -> "Другая сеть"
+                    ProbeNetwork.UNKNOWN -> "Не определена"
+                }
+                DiagnosticLine("Сеть при запуске", network)
                 result.steps.forEach { step ->
                     val label = when (step.outcome) {
-                        ProbeOutcome.PASSED -> "Ответ получен"
+                        ProbeOutcome.PASSED -> "Готово"
                         ProbeOutcome.NOT_RUN -> "Не запускалось"
                         ProbeOutcome.FAILED -> failureTitle(step.failure)
                     }
                     DiagnosticLine(step.stage.name, label + (step.durationMillis?.let { " · $it мс" } ?: ""))
                 }
                 result.httpStatus?.let { DiagnosticLine("HTTP-статус", it.toString()) }
+                DiagnosticLine("Коммит сборки", result.build?.sourceCommit?.take(10) ?: "Не указан")
+                DiagnosticLine("SHA-256 APK", result.build?.apkSha256?.take(12)?.plus("…") ?: "Недоступен")
+                Text(
+                    "В отчёте указаны сборка, класс устройства, API, архитектура и тип сети. Домен и адрес исключены.",
+                    color = CxColors.TextMuted,
+                )
                 OutlinedButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                         ClipData.newPlainText("ConnectX", result.redactedText()),
@@ -148,7 +171,7 @@ internal fun ConnectivityDiagnosticsCard(state: ConnectionState) {
     }
 }
 
-private fun failureTitle(failure: ProbeFailure?): String = when (failure) {
+internal fun failureTitle(failure: ProbeFailure?): String = when (failure) {
     ProbeFailure.INVALID_HOST -> "Недопустимый домен"
     ProbeFailure.NO_NETWORK -> "Нет прямой сети"
     ProbeFailure.DNS_TIMEOUT -> "Таймаут DNS"

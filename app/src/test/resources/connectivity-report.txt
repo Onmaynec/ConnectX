@@ -1,0 +1,14 @@
+ConnectX connectivity report schema=2
+scope=direct_https_not_vpn
+source_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+apk_sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+device_class=PHYSICAL
+android_api=35
+abi_family=ARM64
+transport=WIFI
+DNS=PASSED;ms=1;reason=-
+TCP=PASSED;ms=1;reason=-
+TLS=PASSED;ms=1;reason=-
+HTTPS=PASSED;ms=1;reason=-
+http_status=204
+claim=observed_response_only

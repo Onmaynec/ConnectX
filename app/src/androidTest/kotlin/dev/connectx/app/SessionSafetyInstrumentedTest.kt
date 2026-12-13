@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.connectx.app.evidence.ExternalTlsEvidenceStatus
 import dev.connectx.app.evidence.ExternalTlsEvidenceUiState
+import dev.connectx.app.journal.JournalKind
 import dev.connectx.vpn.api.TunnelContract
 import dev.connectx.vpn.nativebridge.NativeTunBridge
 import dev.connectx.vpn.relay.LoopbackTlsEvidenceServer
@@ -63,12 +64,17 @@ class SessionSafetyInstrumentedTest {
                     putExtra(TunnelContract.EXTRA_STATUS, TunnelContract.STATUS_STOPPED)
                 })
             }
+            scenario.onActivity {
+                UiSessionStore.journal.configure(true)
+                UiSessionStore.journal.clear()
+            }
             sendStopped(staleId)
             instrumentation.waitForIdleSync()
             // The UI identity must still select the current session.
             scenario.onActivity {
                 assertEquals(activeId, UiSessionStore.identity.current)
                 assertEquals(ExternalTlsEvidenceStatus.RUNNING, UiSessionStore.externalEvidenceState.value.status)
+                assertTrue(UiSessionStore.journal.entries.isEmpty())
             }
             sendStopped(activeId)
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -81,6 +87,9 @@ class SessionSafetyInstrumentedTest {
             }
             scenario.onActivity {
                 assertEquals(0L, UiSessionStore.identity.current)
+                assertEquals(listOf(JournalKind.STOPPED), UiSessionStore.journal.entries.map { it.kind })
+                UiSessionStore.journal.configure(false)
+                assertTrue(UiSessionStore.journal.entries.isEmpty())
                 assertEquals(ExternalTlsEvidenceStatus.IDLE, UiSessionStore.externalEvidenceState.value.status)
             }
         }

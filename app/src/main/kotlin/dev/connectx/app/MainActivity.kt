@@ -24,6 +24,8 @@ import dev.connectx.app.evidence.ExternalTlsEvidencePanel
 import dev.connectx.app.evidence.ExternalTlsEvidenceStatus
 import dev.connectx.app.evidence.ExternalTlsEvidenceUiState
 import dev.connectx.app.home.HomeScreen
+import dev.connectx.app.journal.JournalKind
+import dev.connectx.app.journal.SessionJournal
 import dev.connectx.core.designsystem.ConnectXTheme
 import dev.connectx.core.model.ConnectionEvent
 import dev.connectx.core.model.ConnectionState
@@ -67,6 +69,7 @@ class MainActivity : ComponentActivity() {
                         status = ExternalTlsEvidenceStatus.ERROR,
                         error = "Системное VPN-разрешение не предоставлено",
                     )
+                    UiSessionStore.journal.record(JournalKind.DENIED)
                     pendingEvidenceHostname = null
                 }
             }
@@ -278,6 +281,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.startForegroundService(this, serviceIntent)
         }.onFailure { error ->
             UiSessionStore.identity.finish(sessionId)
+            UiSessionStore.journal.record(JournalKind.EVIDENCE_ERROR)
             externalEvidenceState.value = externalEvidenceState.value.copy(
                 status = ExternalTlsEvidenceStatus.ERROR,
                 error = error.message ?: "Не удалось запустить TLS evidence service",
@@ -475,6 +479,17 @@ private fun Intent.optionalLong(name: String, missingValue: Long): Long? =
 // Activity instances. The VPN service runs in that same process. Process
 // death clears both the service and this state; no hostname is persisted.
 internal object UiSessionStore {
+    private const val JOURNAL_ENABLED = "journal_enabled"
+    val journal = SessionJournal()
+
+    private fun preferences(context: Context) =
+        context.applicationContext.getSharedPreferences("privacy", Context.MODE_PRIVATE)
+
+    fun configureJournal(context: Context, enabled: Boolean) {
+        journal.configure(enabled)
+        preferences(context).edit().putBoolean(JOURNAL_ENABLED, enabled).apply()
+    }
+
     val connectionState = mutableStateOf(ConnectionUiState())
     val externalEvidenceState = mutableStateOf(ExternalTlsEvidenceUiState())
     val identity = SessionIdentity()
@@ -485,6 +500,7 @@ internal object UiSessionStore {
 
     fun register(context: Context) {
         if (registered) return
+        journal.configure(preferences(context).getBoolean(JOURNAL_ENABLED, false))
         ContextCompat.registerReceiver(
             context.applicationContext,
             tunnelStatusReceiver,
@@ -495,6 +511,7 @@ internal object UiSessionStore {
     }
 
     fun dispatch(event: ConnectionEvent) {
+        journal.record(event, connectionState.value.mode)
         connectionState.value = ConnectionStateReducer.reduce(connectionState.value, event)
     }
 
@@ -693,6 +710,7 @@ internal object UiSessionStore {
     private fun handleExternalEvidenceStatus(intent: Intent) {
         when (intent.getStringExtra(TunnelContract.EXTRA_STATUS)) {
             TunnelContract.STATUS_STARTED -> {
+                journal.record(JournalKind.EVIDENCE_STARTED)
                 externalEvidenceState.value = externalEvidenceState.value.copy(
                     status = ExternalTlsEvidenceStatus.RUNNING,
                     normalizedHostname = intent.getStringExtra(
@@ -710,6 +728,7 @@ internal object UiSessionStore {
             }
 
             TunnelContract.STATUS_EXTERNAL_TLS_EVIDENCE_COMPLETED -> {
+                journal.record(JournalKind.EVIDENCE_DONE)
                 externalEvidenceState.value = externalEvidenceState.value.copy(
                     status = ExternalTlsEvidenceStatus.COMPLETED,
                     normalizedHostname = intent.getStringExtra(
@@ -791,6 +810,7 @@ internal object UiSessionStore {
             }
 
             TunnelContract.STATUS_STOPPED -> {
+                journal.record(JournalKind.STOPPED)
                 externalEvidenceState.value = ExternalTlsEvidenceUiState(
                     hostnameInput = externalEvidenceState.value.hostnameInput,
                     selectedPresetId = externalEvidenceState.value.selectedPresetId,
@@ -798,6 +818,7 @@ internal object UiSessionStore {
             }
 
             TunnelContract.STATUS_ERROR -> {
+                journal.record(JournalKind.EVIDENCE_ERROR)
                 externalEvidenceState.value = externalEvidenceState.value.copy(
                     status = ExternalTlsEvidenceStatus.ERROR,
                     error = intent.getStringExtra(TunnelContract.EXTRA_ERROR)

@@ -252,6 +252,15 @@ if ((RUN_DEVICE_GATES)); then
   run_app_gate tcp dev.connectx.app.NativeTcpProbeInstrumentedTest
   run_app_gate udp dev.connectx.app.NativeUdpProbeInstrumentedTest
   run_app_gate dns dev.connectx.app.NativeDnsProbeInstrumentedTest
+  run_app_gate connectivity-diagnostics dev.connectx.app.ConnectivityDiagnosticsInstrumentedTest
+  # The transport gate temporarily disables Wi-Fi. Never do that on a phone.
+  if [[ "$("${ADB[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == "1" ]]; then
+    run_app_gate transport-network dev.connectx.app.TransportNetworkInstrumentedTest
+    TRANSPORT_GATE="invoked on emulator (see test report for skips)"
+  else
+    TRANSPORT_GATE="not run (emulator only)"
+    log "Skipping automatic Wi-Fi toggle outside the Android emulator"
+  fi
   run_app_gate lifecycle-soak dev.connectx.app.NativeLifecycleSoakInstrumentedTest
 
   "${ADB[@]}" logcat -d > "$OUT_DIR/logcat.txt" 2>&1 || true
@@ -262,6 +271,7 @@ ConnectX v$VERSION local verification passed.
 Commit: $COMMIT_SHA
 Static build gates: passed
 Android runtime gates: $([[ $RUN_DEVICE_GATES -eq 1 ]] && echo passed || echo not-run)
+Transport Wi-Fi gate: ${TRANSPORT_GATE:-not-run}
 
 This result is local evidence only. It does not replace the required exact-commit
 GitHub Actions and Android runtime gate before merging or publishing the release.

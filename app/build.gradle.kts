@@ -4,6 +4,12 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// GitHub checks out the merge commit for PRs and the exact push commit on main.
+// Unattributed local builds deliberately carry no inferred source identity.
+val ciCommit = providers.environmentVariable("GITHUB_SHA").orNull
+    ?.takeIf { providers.environmentVariable("GITHUB_ACTIONS").orNull == "true" && it.matches(Regex("[0-9a-f]{40}")) }
+    ?: "-"
+
 android {
     namespace = "dev.connectx.app"
     compileSdk = 36
@@ -12,8 +18,9 @@ android {
         applicationId = "dev.connectx"
         minSdk = 29
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.4.0-alpha.2"
+        versionCode = 19
+        versionName = "0.4.0-alpha.3"
+        buildConfigField("String", "SOURCE_COMMIT", "\"$ciCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

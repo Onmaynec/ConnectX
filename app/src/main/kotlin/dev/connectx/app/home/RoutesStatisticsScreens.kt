@@ -1,53 +1,23 @@
 package dev.connectx.app.home
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.connectx.core.model.ConnectionUiState
+import dev.connectx.vpn.api.TunnelContract
 
 @Composable
-internal fun RoutesScreen() {
-    var filteringPreview by rememberSaveable { mutableStateOf(false) }
-    var selectedTab by rememberSaveable { mutableStateOf(0) }
-    val apps = remember {
-        listOf(
-            RouteApp("Telegram", "Пользовательское", "T"),
-            RouteApp("YouTube", "Пользовательское", "Y"),
-            RouteApp("ChatGPT", "Пользовательское", "C"),
-            RouteApp("Chrome", "Пользовательское", "G"),
-            RouteApp("Google Play services", "Системное", "P"),
-            RouteApp("Android System", "Системное", "A"),
-        )
-    }
-    var selectedApps by remember {
-        mutableStateOf(setOf("Telegram", "YouTube", "ChatGPT"))
-    }
-
+internal fun RoutesScreen(uiState: ConnectionUiState) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
@@ -55,87 +25,26 @@ internal fun RoutesScreen() {
     ) {
         item { ScreenTitle("Маршруты") }
         item {
-            PreviewNotice(
-                "UI preview: текущий native engine не перехватывает обычный трафик Telegram, YouTube, ChatGPT и других приложений. Эти настройки пока не применяются к сети.",
-            )
-        }
-        item {
             CxCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Фильтрация трафика",
-                            color = CxColors.Text,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "Предпросмотр будущих per-app маршрутов",
-                            color = CxColors.TextMuted,
-                            fontSize = 10.sp,
-                        )
-                    }
-                    CxSwitch(
-                        checked = filteringPreview,
-                        onChecked = { filteringPreview = it },
-                    )
-                }
+                Text("Локальный TUN", color = CxColors.Text, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                DiagnosticLine("Состояние", statusTitle(uiState))
+                DiagnosticLine("Подсеть при запуске", "${TunnelContract.TEST_ROUTE}/${TunnelContract.TEST_ROUTE_PREFIX}")
+                DiagnosticLine("Назначение", "Стенд TEST-NET")
             }
         }
         item {
-            SegmentedControl(
-                labels = listOf("Приложения", "Домены"),
-                selected = selectedTab,
-                onSelect = { selectedTab = it },
+            InfoBanner(
+                title = "Трафик приложений",
+                text = "ConnectX добавляет только указанный лабораторный маршрут. Обычный трафик идёт по маршрутам Android. Правила для отдельных приложений и доменов пока недоступны.",
             )
         }
-        if (selectedTab == 0) {
-            item { SearchPreview() }
-            items(apps, key = { it.name }) { app ->
-                AppRouteRow(
-                    app = app,
-                    enabled = app.name in selectedApps,
-                    onChange = { enabled ->
-                        selectedApps = if (enabled) {
-                            selectedApps + app.name
-                        } else {
-                            selectedApps - app.name
-                        }
-                    },
-                )
-            }
-        } else {
-            item {
-                EmptyState(
-                    title = "Доменные правила",
-                    subtitle = "Backend-контракт доменных маршрутов ещё не реализован. Здесь не показываются фиктивные домены.",
-                )
-            }
+        item {
+            InfoBanner(
+                title = "Прямая диагностика",
+                text = "Проверка HTTPS запускается вручную без активной сессии ConnectX и использует текущую сеть Android.",
+            )
         }
-    }
-}
-
-@Composable
-internal fun SearchPreview() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(CxColors.Surface)
-            .border(1.dp, CxColors.BorderSoft, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "⌕",
-            color = CxColors.TextMuted,
-            fontSize = 17.sp,
-        )
-        Spacer(Modifier.size(10.dp))
-        Text(
-            text = "Поиск приложений",
-            color = CxColors.TextMuted,
-            fontSize = 12.sp,
-        )
     }
 }
 

@@ -38,6 +38,7 @@ import dev.connectx.core.model.EngineMode
 
 @Composable
 internal fun DiagnosticsScreen(
+    visible: Boolean,
     uiState: ConnectionUiState,
     onBack: () -> Unit,
     onNativeSelfTest: () -> Unit,
@@ -47,7 +48,8 @@ internal fun DiagnosticsScreen(
     onNativeTlsSplitProbe: () -> Unit,
     onStrategyEvaluation: () -> Unit,
 ) {
-    val actionsEnabled = diagnosticsActionEnabled(uiState)
+    val direct = rememberDirectDiagnostics(visible, uiState.state)
+    val actionsEnabled = visible && diagnosticsActionEnabled(uiState) && direct.probe.state.stage == null
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -55,7 +57,7 @@ internal fun DiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { BackTitle("Диагностика", onBack) }
-        item { ConnectivityDiagnosticsCard(uiState.state) }
+        item { ConnectivityDiagnosticsCard(direct) }
         item {
             InfoBanner(
                 title = "Локальный TEST-NET стенд",
@@ -479,16 +481,6 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 )
             }
         }
-        item {
-            CxCard(contentPadding = 0.dp) {
-                SettingRow("Проверить обновления", "GitHub Releases") { }
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("GitHub", "Открыть репозиторий") { }
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("Поддержка", "Связаться с разработчиком") { }
-                HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("Лицензия", "Открыть соглашение") { }
-            }
-        }
+        item { ProjectLinks() }
     }
 }
