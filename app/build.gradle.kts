@@ -18,8 +18,8 @@ android {
         applicationId = "dev.connectx"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.4.0-alpha.3"
+        versionCode = 20
+        versionName = "0.4.0-alpha.4"
         buildConfigField("String", "SOURCE_COMMIT", "\"$ciCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

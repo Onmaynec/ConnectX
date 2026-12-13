@@ -20,6 +20,7 @@ import dev.connectx.core.model.ConnectionUiState
 fun HomeScreen(
     uiState: ConnectionUiState,
     onToggle: () -> Unit,
+    onClearTraffic: () -> Unit,
     onNativeSelfTest: () -> Unit,
     onNativeTcpProbe: () -> Unit,
     onNativeUdpProbe: () -> Unit,
@@ -89,6 +90,7 @@ fun HomeScreen(
                     )
 
                     DetailScreen.QUICK_ACTIONS -> QuickActionsScreen(
+                        onClearTraffic = onClearTraffic,
                         uiState = uiState,
                         onToggle = onToggle,
                         onDiagnostics = { detail = DetailScreen.DIAGNOSTICS },
@@ -107,11 +109,12 @@ fun HomeScreen(
                             onToggle = onToggle,
                             openMode = { detail = DetailScreen.MODE },
                             openStrategy = { detail = DetailScreen.STRATEGY },
+                            openDiagnostics = { detail = DetailScreen.DIAGNOSTICS },
                             openQuickActions = { detail = DetailScreen.QUICK_ACTIONS },
                         )
 
                         Destination.ROUTES -> RoutesScreen(uiState)
-                        Destination.STATS -> StatisticsScreen(uiState)
+                        Destination.STATS -> StatisticsScreen(uiState, onClearTraffic)
                         Destination.LOGS -> LogsScreen()
                         Destination.SETTINGS -> SettingsScreen(
                             onDiagnostics = { detail = DetailScreen.DIAGNOSTICS },

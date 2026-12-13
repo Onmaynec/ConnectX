@@ -96,6 +96,7 @@ data class ConnectionUiState(
     val dnsProbe: DnsProbeDiagnostics = DnsProbeDiagnostics(),
     val strategyProbe: StrategyProbeDiagnostics = StrategyProbeDiagnostics(),
     val errorMessage: String? = null,
+    val traffic: TrafficHistory = TrafficHistory.EMPTY,
 )
 
 sealed interface ConnectionEvent {
@@ -180,6 +181,7 @@ sealed interface ConnectionEvent {
         val abi: String? = null,
     ) : ConnectionEvent
 
+    data object ClearTraffic : ConnectionEvent
     data object StopRequested : ConnectionEvent
     data object TunnelStopped : ConnectionEvent
 
@@ -190,7 +192,7 @@ sealed interface ConnectionEvent {
         val error: String? = null,
     ) : ConnectionEvent
 
-    data class Failed(val message: String) : ConnectionEvent
+    data class Failed(val message: String, val revoked: Boolean = false) : ConnectionEvent
 }
 
 object ConnectionStateReducer {
@@ -280,6 +282,12 @@ object ConnectionStateReducer {
         )
 
         is ConnectionEvent.ProbeCompleted -> current.copy(
+            traffic = current.traffic.append(
+                TrafficSample(
+                    EngineMode.NATIVE_TCP_PROBE, event.uploadedBytes, event.downloadedBytes,
+                    event.latencyMillis, event.relayConnections,
+                ),
+            ),
             state = ConnectionState.OFF,
             mode = EngineMode.FOUNDATION,
             diagnostics = current.diagnostics.copy(
@@ -304,6 +312,12 @@ object ConnectionStateReducer {
         )
 
         is ConnectionEvent.UdpProbeCompleted -> current.copy(
+            traffic = current.traffic.append(
+                TrafficSample(
+                    EngineMode.NATIVE_UDP_PROBE, event.uploadedBytes, event.downloadedBytes,
+                    event.latencyMillis, event.relayAssociations,
+                ),
+            ),
             state = ConnectionState.OFF,
             mode = EngineMode.FOUNDATION,
             diagnostics = current.diagnostics.copy(
@@ -329,6 +343,12 @@ object ConnectionStateReducer {
         )
 
         is ConnectionEvent.DnsProbeCompleted -> current.copy(
+            traffic = current.traffic.append(
+                TrafficSample(
+                    EngineMode.NATIVE_DNS_PROBE, event.uploadedBytes, event.downloadedBytes,
+                    event.latencyMillis, event.relayAssociations,
+                ),
+            ),
             state = ConnectionState.OFF,
             mode = EngineMode.FOUNDATION,
             diagnostics = current.diagnostics.copy(
@@ -357,6 +377,12 @@ object ConnectionStateReducer {
         )
 
         is ConnectionEvent.StrategyProbeCompleted -> current.copy(
+            traffic = current.traffic.append(
+                TrafficSample(
+                    EngineMode.NATIVE_TLS_SPLIT_PROBE, event.uploadedBytes, event.downloadedBytes,
+                    event.latencyMillis, event.relayConnections,
+                ),
+            ),
             state = ConnectionState.OFF,
             mode = EngineMode.FOUNDATION,
             diagnostics = current.diagnostics.copy(
@@ -385,6 +411,12 @@ object ConnectionStateReducer {
         )
 
         is ConnectionEvent.StrategyEvaluationCompleted -> current.copy(
+            traffic = current.traffic.append(
+                TrafficSample(
+                    EngineMode.NATIVE_STRATEGY_EVALUATION, event.uploadedBytes, event.downloadedBytes,
+                    event.strategyLatencyMillis, event.relayConnections,
+                ),
+            ),
             state = ConnectionState.OFF,
             mode = EngineMode.FOUNDATION,
             diagnostics = current.diagnostics.copy(
@@ -421,6 +453,8 @@ object ConnectionStateReducer {
             ),
             errorMessage = null,
         )
+
+        ConnectionEvent.ClearTraffic -> current.copy(traffic = TrafficHistory.EMPTY)
 
         ConnectionEvent.StopRequested -> current.copy(
             state = ConnectionState.STOPPING,

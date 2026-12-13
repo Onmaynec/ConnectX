@@ -19,6 +19,7 @@ private fun ConnectXOffPreview() {
         HomeScreen(
             uiState = ConnectionUiState(),
             onToggle = { },
+            onClearTraffic = { },
             onNativeSelfTest = { },
             onNativeTcpProbe = { },
             onNativeUdpProbe = { },
@@ -44,6 +45,7 @@ private fun ConnectXActivePreview() {
                 state = ConnectionState.LOCAL_TUN_ACTIVE,
             ),
             onToggle = { },
+            onClearTraffic = { },
             onNativeSelfTest = { },
             onNativeTcpProbe = { },
             onNativeUdpProbe = { },
@@ -70,6 +72,7 @@ private fun ConnectXErrorPreview() {
                 errorMessage = "Не удалось запустить локальный TUN",
             ),
             onToggle = { },
+            onClearTraffic = { },
             onNativeSelfTest = { },
             onNativeTcpProbe = { },
             onNativeUdpProbe = { },

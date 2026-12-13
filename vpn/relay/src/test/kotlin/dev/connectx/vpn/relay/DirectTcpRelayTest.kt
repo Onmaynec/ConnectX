@@ -15,6 +15,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+internal val testLoopbackOnly = RelayTargetResolver { host, port ->
+    require(host == "127.0.0.1")
+    RelayTarget(host, port)
+}
+
 class DirectTcpRelayTest {
     private val credentials = Socks5Credentials(
         username = "connectx",
@@ -49,6 +54,7 @@ class DirectTcpRelayTest {
                 true
             },
             credentials = credentials,
+            targetResolver = testLoopbackOnly,
         )
 
         try {
@@ -107,6 +113,7 @@ class DirectTcpRelayTest {
         val relay = DirectTcpRelay(
             socketProtector = SocketProtector { false },
             credentials = credentials,
+            targetResolver = testLoopbackOnly,
         )
 
         try {
@@ -156,6 +163,7 @@ class DirectTcpRelayTest {
                 true
             },
             credentials = credentials,
+            targetResolver = testLoopbackOnly,
         )
 
         try {
@@ -211,6 +219,7 @@ class DirectTcpRelayTest {
         val relay = DirectTcpRelay(
             socketProtector = SocketProtector { true },
             credentials = credentials,
+            targetResolver = testLoopbackOnly,
         )
         val client = Socket()
 

@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.connectx.core.model.ConnectionUiState
+import dev.connectx.core.model.EngineMode
+import dev.connectx.core.model.TrafficHistory
 import dev.connectx.vpn.api.TunnelContract
 
 @Composable
@@ -49,12 +52,9 @@ internal fun RoutesScreen(uiState: ConnectionUiState) {
 }
 
 @Composable
-internal fun StatisticsScreen(uiState: ConnectionUiState) {
-    val uploadedBytes = uiState.latestUploadedBytes()
-    val downloadedBytes = uiState.latestDownloadedBytes()
-    val latency = uiState.latestLatencyMillis()
-    val connections = uiState.latestConnectionCount()
-
+internal fun StatisticsScreen(uiState: ConnectionUiState, onClearTraffic: () -> Unit) {
+    val history = uiState.traffic
+    val total = history.uploadedBytes + history.downloadedBytes
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
@@ -62,69 +62,64 @@ internal fun StatisticsScreen(uiState: ConnectionUiState) {
     ) {
         item { ScreenTitle("Статистика") }
         item {
-            PreviewNotice(
-                "Показаны только реальные данные последней локальной Lab-проверки. Статистика обычного трафика пока не собирается.",
+            Text(
+                "В памяти хранятся счётчики последних ${TrafficHistory.CAPACITY} проверок Lab. " +
+                    "Трафик приложений и прямые проверки HTTPS сюда не входят.",
+                color = CxColors.TextMuted, fontSize = 12.sp, lineHeight = 17.sp,
             )
         }
+        item { TrafficChart(history) }
+        if (history.samples.isEmpty()) return@LazyColumn
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MetricCard(
-                    label = "Отправлено",
-                    value = uploadedBytes.formatBytesOrDash(),
+                    label = "Всего отправлено",
+                    value = history.uploadedBytes.formatBytesOrDash(),
                     arrow = "↑",
                     modifier = Modifier.weight(1f),
                 )
                 MetricCard(
-                    label = "Получено",
-                    value = downloadedBytes.formatBytesOrDash(),
+                    label = "Всего получено",
+                    value = history.downloadedBytes.formatBytesOrDash(),
                     arrow = "↓",
                     modifier = Modifier.weight(1f),
                 )
             }
         }
-        item {
-            TrafficChart(
-                hasTelemetry = uploadedBytes != null || downloadedBytes != null,
-            )
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallStat(
-                    title = "Lab-соединения",
-                    value = connections?.toString() ?: "—",
-                    modifier = Modifier.weight(1f),
-                )
-                SmallStat(
-                    title = "Стратегия",
-                    value = uiState.strategyProbe.segments?.let { "$it writes" } ?: "—",
-                    modifier = Modifier.weight(1f),
-                )
-                SmallStat(
-                    title = "Задержка",
-                    value = latency?.let { "$it ms" } ?: "—",
-                    modifier = Modifier.weight(1f),
-                )
+        if (total > 0) {
+            item {
+                CxCard {
+                    Text("Доля байтов по режимам", color = CxColors.Text, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    history.bytesByMode.entries.sortedByDescending { it.value }.forEach { (mode, bytes) ->
+                        val fraction = bytes.toFloat() / total
+                        val label = when (mode) {
+                            EngineMode.NATIVE_TCP_PROBE -> "TCP"
+                            EngineMode.NATIVE_UDP_PROBE -> "UDP"
+                            EngineMode.NATIVE_DNS_PROBE -> "DNS"
+                            EngineMode.NATIVE_TLS_SPLIT_PROBE -> "TLS"
+                            EngineMode.NATIVE_STRATEGY_EVALUATION -> "A/B/A"
+                            else -> engineModeTitle(mode)
+                        }
+                        TrafficShareBar(label, fraction, "${(fraction * 100 + 0.5f).toInt()} %")
+                    }
+                }
             }
         }
         item {
             CxCard {
-                Text(
-                    text = "Протоколы",
-                    color = CxColors.Text,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(10.dp))
-                ProtocolBar("TLS", 0f, "—")
-                ProtocolBar("HTTP/2", 0f, "—")
-                ProtocolBar("QUIC", 0f, "—")
-                ProtocolBar("Другие", 0f, "—")
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Распределение протоколов появится только после подключения безопасной metadata telemetry без содержимого пакетов.",
-                    color = CxColors.TextMuted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
+                Text("Сначала новые · ${history.samples.size}", color = CxColors.Text, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                history.samples.asReversed().forEach { sample ->
+                    val latency = sample.latencyMillis?.let { " · $it мс" }.orEmpty()
+                    DiagnosticLine(
+                        engineModeTitle(sample.mode),
+                        "↑ ${sample.uploadedBytes} Б   ↓ ${sample.downloadedBytes} Б$latency",
+                    )
+                }
+                TextButton(onClick = onClearTraffic) {
+                    Text("Очистить график и сводку", color = CxColors.Purple)
+                }
             }
         }
     }

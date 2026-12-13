@@ -25,7 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.connectx.core.model.ConnectionState
 import dev.connectx.core.model.ConnectionUiState
+import dev.connectx.core.model.TrafficHistory
 
 @Composable
 internal fun DashboardScreen(
@@ -42,6 +45,7 @@ internal fun DashboardScreen(
     onToggle: () -> Unit,
     openMode: () -> Unit,
     openStrategy: () -> Unit,
+    openDiagnostics: () -> Unit,
     openQuickActions: () -> Unit,
 ) {
     val active = uiState.state == ConnectionState.LOCAL_TUN_ACTIVE
@@ -81,9 +85,7 @@ internal fun DashboardScreen(
             }
         }
         item {
-            TrafficChart(
-                hasTelemetry = uploadedBytes != null || downloadedBytes != null,
-            )
+            TrafficChart(uiState.traffic)
         }
         item {
             CxCard(contentPadding = 0.dp) {
@@ -91,7 +93,7 @@ internal fun DashboardScreen(
                 HorizontalDivider(color = CxColors.BorderSoft)
                 SettingRow("Стратегия", selectedStrategy, openStrategy)
                 HorizontalDivider(color = CxColors.BorderSoft)
-                SettingRow("Фильтрация", "Не подключена") { }
+                SettingRow("Диагностика", "Запустить проверку", openDiagnostics)
             }
         }
         item {
@@ -281,7 +283,7 @@ internal fun MetricCard(
             )
             Text(
                 text = arrow,
-                color = CxColors.Purple,
+                color = if (arrow == "↑") CxColors.Purple else CxColors.Green,
                 fontSize = 18.sp,
             )
         }
@@ -289,59 +291,47 @@ internal fun MetricCard(
 }
 
 @Composable
-internal fun TrafficChart(hasTelemetry: Boolean) {
+internal fun TrafficChart(history: TrafficHistory) {
+    val samples = history.samples
     CxCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Трафик Lab", color = CxColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(8.dp))
+        if (samples.isEmpty()) {
             Text(
-                text = "Трафик",
-                color = CxColors.Text,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
+                "Запустите проверку TCP, UDP, DNS или TLS в диагностике. Здесь появятся её счётчики.",
+                color = CxColors.TextMuted, fontSize = 12.sp, lineHeight = 17.sp,
             )
-            Text(
-                text = if (hasTelemetry) "Последняя Lab-проверка" else "Нет данных",
-                color = CxColors.TextMuted,
-                fontSize = 10.sp,
-            )
+            return@CxCard
         }
-        Spacer(Modifier.height(14.dp))
+        val peak = samples.maxOf { maxOf(it.uploadedBytes, it.downloadedBytes) }
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("↑ Отправлено", color = CxColors.Purple, fontSize = 11.sp)
+            Text("↓ Получено", color = CxColors.Green, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(12.dp))
         Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp),
-        ) {
-            val values = if (hasTelemetry) {
-                listOf(.18f, .22f, .2f, .28f, .24f, .34f, .3f, .38f, .35f, .46f, .4f, .52f)
-            } else {
-                List(12) { .08f }
-            }
-            val step = size.width / values.lastIndex.coerceAtLeast(1)
-            val path = Path()
-            values.forEachIndexed { index, value ->
-                val point = Offset(index * step, size.height * (1f - value))
-                if (index == 0) {
-                    path.moveTo(point.x, point.y)
-                } else {
-                    path.lineTo(point.x, point.y)
+            Modifier.fillMaxWidth().height(80.dp).semantics {
+                contentDescription = samples.joinToString(". ") {
+                    "${engineModeTitle(it.mode)}, отправлено ${it.uploadedBytes} Б, получено ${it.downloadedBytes} Б"
                 }
+            },
+        ) {
+            val step = size.width / samples.size
+            val width = minOf(step * 0.34f, 16.dp.toPx())
+            val scale = size.height / peak.coerceAtLeast(1L).toFloat()
+            samples.forEachIndexed { index, sample ->
+                val center = (index + 0.5f) * step
+                val up = sample.uploadedBytes * scale
+                val down = sample.downloadedBytes * scale
+                drawRect(CxColors.Purple, Offset(center - width - 1.dp.toPx(), size.height - up), Size(width, up))
+                drawRect(CxColors.Green, Offset(center + 1.dp.toPx(), size.height - down), Size(width, down))
             }
-            drawPath(
-                path = path,
-                color = if (hasTelemetry) CxColors.Purple else CxColors.Border,
-                style = Stroke(
-                    width = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                ),
-            )
         }
-        if (!hasTelemetry) {
-            Text(
-                text = "Счётчики обычного трафика ещё не подключены к UI-модели.",
-                color = CxColors.TextMuted,
-                fontSize = 10.sp,
-                lineHeight = 14.sp,
-            )
-        }
+        HorizontalDivider(color = CxColors.Border)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Последняя проверка · ${engineModeTitle(samples.last().mode)}   •   Пик ${peak.formatBytesOrDash()}",
+            color = CxColors.TextMuted, fontSize = 11.sp,
+        )
     }
 }

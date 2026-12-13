@@ -24,14 +24,14 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Authenticated local SOCKS5 endpoint that opens direct protected sockets.
  *
- * TCP CONNECT is always available. UDP ASSOCIATE is disabled unless both an
+ * TCP CONNECT requires an explicit resolver. UDP ASSOCIATE is disabled unless both an
  * explicit [DatagramSocketProtector] and an allow-listed [UdpRelayTargetResolver]
  * are supplied by the caller.
  */
 class DirectTcpRelay(
     private val socketProtector: SocketProtector,
     private val credentials: Socks5Credentials,
-    private val targetResolver: RelayTargetResolver = RelayTargetResolver.IDENTITY,
+    private val targetResolver: RelayTargetResolver = RelayTargetResolver.DENY_ALL,
     private val datagramSocketProtector: DatagramSocketProtector? = null,
     private val udpTargetResolver: UdpRelayTargetResolver? = null,
     private val connectTimeoutMillis: Int = DEFAULT_CONNECT_TIMEOUT_MILLIS,
@@ -297,6 +297,7 @@ class DirectTcpRelay(
                 throw IOException("Android не защитил исходящий TCP socket от возврата в TUN")
             }
 
+            if (!running.get()) throw IOException("Relay stopped")
             outbound.connect(
                 InetSocketAddress(target.host, target.port),
                 connectTimeoutMillis,

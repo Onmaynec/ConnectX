@@ -6,6 +6,8 @@ import java.net.InetAddress
 import java.net.Socket
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ProbeRelayPrimitivesTest {
@@ -22,14 +24,37 @@ class ProbeRelayPrimitivesTest {
             RelayTarget("127.0.0.1", 32_001),
             resolver.resolve("192.0.2.1", 18_080),
         )
-        assertEquals(
-            RelayTarget("192.0.2.1", 443),
-            resolver.resolve("192.0.2.1", 443),
-        )
-        assertEquals(
-            RelayTarget("198.51.100.1", 18_080),
-            resolver.resolve("198.51.100.1", 18_080),
-        )
+        assertThrows(IllegalArgumentException::class.java) { resolver.resolve("192.0.2.1", 443) }
+        assertThrows(IllegalArgumentException::class.java) { resolver.resolve("198.51.100.1", 18_080) }
+        assertThrows(IllegalArgumentException::class.java) { resolver.resolve("localhost", 18_080) }
+    }
+
+    @Test
+    fun `authenticated requests outside policy never reach outbound socket protection`() {
+        val calls = AtomicInteger()
+        val credentials = Socks5Credentials("cx", "deny-test")
+        val protector = SocketProtector { calls.incrementAndGet(); false }
+        val allowed = ExactRelayTargetOverride(RelayTarget("192.0.2.1", 443), RelayTarget("127.0.0.1", 32001))
+        fun rejected(relay: DirectTcpRelay, lastOctet: Byte, port: Int) {
+            Socket(ipv4Loopback, relay.start()).use { client ->
+                client.soTimeout = 2_000
+                val input = DataInputStream(client.getInputStream())
+                val output = DataOutputStream(client.getOutputStream())
+                authenticate(input, output, credentials)
+                output.write(byteArrayOf(5, 1, 0, 1, 192.toByte(), 0, 2, lastOctet))
+                output.writeShort(port)
+                output.flush()
+                val reply = ByteArray(10)
+                input.readFully(reply)
+                assertEquals(Socks5Protocol.REPLY_GENERAL_FAILURE, reply[1].toInt())
+                assertEquals(0, calls.get())
+            }
+        }
+        DirectTcpRelay(protector, credentials).use { rejected(it, 1, 443) }
+        DirectTcpRelay(protector, credentials, allowed).use {
+            rejected(it, 2, 443)
+            rejected(it, 1, 80)
+        }
     }
 
     @Test

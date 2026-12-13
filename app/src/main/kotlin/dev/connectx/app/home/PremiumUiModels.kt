@@ -116,34 +116,10 @@ internal fun statusColor(state: ConnectionState): Color = when (state) {
     ConnectionState.OFF -> CxColors.TextMuted
 }
 
-internal fun ConnectionUiState.latestUploadedBytes(): Long? = listOf(
-    strategyProbe.uploadedBytes,
-    dnsProbe.uploadedBytes,
-    udpProbe.uploadedBytes,
-    probe.uploadedBytes,
-).firstOrNull { it != null }
-
-internal fun ConnectionUiState.latestDownloadedBytes(): Long? = listOf(
-    strategyProbe.downloadedBytes,
-    dnsProbe.downloadedBytes,
-    udpProbe.downloadedBytes,
-    probe.downloadedBytes,
-).firstOrNull { it != null }
-
-internal fun ConnectionUiState.latestLatencyMillis(): Long? = listOf(
-    strategyProbe.strategyLatencyMillis,
-    strategyProbe.latencyMillis,
-    dnsProbe.latencyMillis,
-    udpProbe.latencyMillis,
-    probe.latencyMillis,
-).firstOrNull { it != null }
-
-internal fun ConnectionUiState.latestConnectionCount(): Long? = listOf(
-    strategyProbe.relayConnections,
-    probe.relayConnections,
-    dnsProbe.relayAssociations,
-    udpProbe.relayAssociations,
-).firstOrNull { it != null }
+internal fun ConnectionUiState.latestUploadedBytes() = traffic.latest?.uploadedBytes
+internal fun ConnectionUiState.latestDownloadedBytes() = traffic.latest?.downloadedBytes
+internal fun ConnectionUiState.latestLatencyMillis() = traffic.latest?.latencyMillis
+internal fun ConnectionUiState.latestConnectionCount() = traffic.latest?.connections
 
 internal fun Long?.formatBytesOrDash(): String {
     val value = this ?: return "—"

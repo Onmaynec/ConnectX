@@ -46,7 +46,7 @@ import dev.connectx.vpn.nativebridge.NativeTunSession
 import dev.connectx.vpn.relay.DirectTcpRelay
 import dev.connectx.vpn.relay.RelayStats
 import dev.connectx.vpn.relay.RelayTarget
-import dev.connectx.vpn.relay.RelayTargetResolver
+import dev.connectx.vpn.relay.ExactRelayTargetOverride
 import dev.connectx.vpn.relay.SocketProtector
 import dev.connectx.vpn.relay.Socks5Credentials
 import java.io.DataInputStream
@@ -243,14 +243,17 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
             checkGeneration(expectedGeneration)
             beginSessionGate(expectedGeneration)
             val relayPort = startExactRelay(destination.relayTarget)
+            checkSessionAccess()
             val tunnel = establishTestTunnel()
             tunnelDescriptor = tunnel
+            checkSessionAccess()
             val version = startNativeSession(
                 tunnel = tunnel,
                 relayPort = relayPort,
             )
             nativeVersion = version
 
+            checkSessionAccess()
             publishStatus(
                 status = TunnelContract.STATUS_STARTED,
                 nativeVersion = version,
@@ -379,12 +382,10 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
 
     private fun startExactRelay(destination: RelayTarget): Int {
         val credentials = Socks5Credentials.random()
-        val targetResolver = RelayTargetResolver { host, port ->
-            check(host == EVIDENCE_TEST_HOST && port == EVIDENCE_TEST_PORT) {
-                "SOCKS target находится вне exact evidence allow-list"
-            }
-            destination
-        }
+        val targetResolver = ExactRelayTargetOverride(
+            source = RelayTarget(EVIDENCE_TEST_HOST, EVIDENCE_TEST_PORT),
+            destination = destination,
+        )
         val localRelay = DirectTcpRelay(
             socketProtector = SocketProtector { socket -> protect(socket) },
             credentials = credentials,
@@ -400,7 +401,7 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
     }
 
     private fun establishTestTunnel(): ParcelFileDescriptor = Builder()
-        .setSession("ConnectX v0.3 alpha.9 TLS evidence")
+        .setSession("ConnectX TLS evidence")
         .setMtu(DEFAULT_MTU)
         .addAddress(LOCAL_TUN_ADDRESS, LOCAL_TUN_PREFIX)
         .addRoute(TunnelContract.TEST_ROUTE, TunnelContract.TEST_ROUTE_PREFIX)
@@ -631,6 +632,7 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
     }
 
     private fun checkGeneration(expectedGeneration: Long) {
+        checkSessionAccess()
         check(expectedGeneration == generation) {
             "External TLS evidence была отменена"
         }
@@ -682,7 +684,7 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
         val shouldCooldown = gateGeneration == evidenceGeneration
         val cleanupError = closeResources()
         val result = outcome.getOrNull()
-        if (result != null && cleanupError == null) {
+        if (result != null && cleanupError == null && reserveDelayedCompletion()) {
             val statusContext = applicationContext
             finishLifecycle()
             mainHandler.postDelayed(
@@ -1006,7 +1008,12 @@ class ConnectXExternalTlsEvidenceService : CoordinatedVpnService() {
                 )
             }
         }
-        context.sendBroadcast(intent)
+        // A delayed report has already claimed completion for its old epoch.
+        if (status == TunnelContract.STATUS_EXTERNAL_TLS_EVIDENCE_COMPLETED) {
+            context.sendBroadcast(intent)
+        } else {
+            sendSessionStatus(intent)
+        }
     }
 
     private fun promoteToForeground(sessionId: Long) {

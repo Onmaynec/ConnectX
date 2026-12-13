@@ -22,6 +22,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,6 +93,75 @@ class SessionSafetyInstrumentedTest {
                 assertTrue(UiSessionStore.journal.entries.isEmpty())
                 assertEquals(ExternalTlsEvidenceStatus.IDLE, UiSessionStore.externalEvidenceState.value.status)
             }
+        }
+    }
+
+    @Test
+    fun systemRevokeReleasesNativeSessionAndFreshConsentRestarts() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val statuses = LinkedBlockingQueue<Intent>()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent) {
+                if (intent.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L) in 501L..502L) {
+                    statuses.offer(Intent(intent))
+                }
+            }
+        }
+        fun permission(value: String) {
+            instrumentation.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} ACTIVATE_VPN $value",
+            ).use {
+                FileInputStream(it.fileDescriptor).bufferedReader().use { reader -> reader.readText() }
+            }
+        }
+        fun command(action: String, id: Long) = Intent(context, ConnectXTunnelService::class.java).apply {
+            this.action = action
+            putExtra(TunnelContract.EXTRA_SESSION_ID, id)
+            putExtra(TunnelContract.EXTRA_ENGINE_MODE, TunnelContract.MODE_NATIVE_SELF_TEST)
+        }
+        fun expect(id: Long, status: String): Intent {
+            val result = statuses.poll(15, TimeUnit.SECONDS) ?: error("No $status for $id")
+            assertEquals(id, result.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L))
+            assertEquals(status, result.getStringExtra(TunnelContract.EXTRA_STATUS))
+            return result
+        }
+        fun start(id: Long) {
+            permission("allow")
+            assertNull(VpnService.prepare(context))
+            ContextCompat.startForegroundService(context, command(TunnelContract.ACTION_START, id))
+            expect(id, TunnelContract.STATUS_STARTED)
+            assertTrue(NativeTunBridge.hasSession())
+        }
+
+        ContextCompat.registerReceiver(
+            context, receiver, IntentFilter(TunnelContract.ACTION_STATUS),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        var activeId = 501L
+        try {
+            start(activeId)
+            // Let Android bind the running VpnService before revoking its consent.
+            instrumentation.waitForIdleSync()
+            permission("ignore")
+            assertNotNull(VpnService.prepare(context))
+            val revoked = expect(activeId, TunnelContract.STATUS_REVOKED)
+            assertEquals(TunnelContract.REVOKED_MESSAGE, revoked.getStringExtra(TunnelContract.EXTRA_ERROR))
+            assertFalse(revoked.hasExtra(TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS))
+            assertFalse(NativeTunBridge.hasSession())
+
+            activeId = 502L
+            start(activeId)
+            context.startService(command(TunnelContract.ACTION_STOP, activeId))
+            expect(activeId, TunnelContract.STATUS_STOPPED)
+            assertFalse(NativeTunBridge.hasSession())
+            assertNull(statuses.poll(500, TimeUnit.MILLISECONDS))
+        } finally {
+            if (NativeTunBridge.hasSession()) {
+                runCatching { context.startService(command(TunnelContract.ACTION_STOP, activeId)) }
+            }
+            context.unregisterReceiver(receiver)
+            permission("default")
         }
     }
 

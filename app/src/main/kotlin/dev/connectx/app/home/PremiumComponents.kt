@@ -351,7 +351,7 @@ internal fun SelectionCard(
 }
 
 @Composable
-internal fun ProtocolBar(
+internal fun TrafficShareBar(
     title: String,
     progress: Float,
     value: String,

@@ -18,7 +18,7 @@ class RelayResilienceTest {
     private val credentials = Socks5Credentials("connectx", "transport-test")
     private fun server() = ServerSocket().apply { bind(InetSocketAddress(loopback, 0)) }
     private fun relay(idle: Long = 2_000, write: Long = 2_000, slots: Int = 2) =
-        DirectTcpRelay(SocketProtector { true }, credentials, maxConcurrentConnections = slots,
+        DirectTcpRelay(SocketProtector { true }, credentials, targetResolver = testLoopbackOnly, maxConcurrentConnections = slots,
             tcpIdleTimeoutMillis = idle, tcpWriteTimeoutMillis = write)
     private fun client(port: Int) = Socket(loopback, port).apply { soTimeout = 5_000 }
 
@@ -152,7 +152,7 @@ class RelayResilienceTest {
 
     @Test
     fun slowHandshakeCannotRenewTheAdmissionSlot() {
-        DirectTcpRelay(SocketProtector { true }, credentials, maxConcurrentConnections = 1,
+        DirectTcpRelay(SocketProtector { true }, credentials, targetResolver = testLoopbackOnly, maxConcurrentConnections = 1,
             handshakeTimeoutMillis = 450).use { relay ->
             client(relay.start()).use { socket ->
                 val sender = thread(isDaemon = true) {

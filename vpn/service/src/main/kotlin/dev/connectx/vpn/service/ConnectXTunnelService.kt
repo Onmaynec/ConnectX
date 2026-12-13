@@ -154,8 +154,10 @@ class ConnectXTunnelService : CoordinatedVpnService() {
                 tcpProbeSource = tcpProbeSource,
                 udpProbeEchoPort = udpEchoPort,
             )
+            checkSessionAccess()
             val tunnel = establishTestTunnel()
             tunnelDescriptor = tunnel
+            checkSessionAccess()
 
             var startedNativeVersion: String? = null
             if (mode != TunnelContract.MODE_FOUNDATION) {
@@ -167,6 +169,7 @@ class ConnectXTunnelService : CoordinatedVpnService() {
 
             activeMode = mode
             nativeVersion = startedNativeVersion
+            checkSessionAccess()
             publishStartedStatus()
             updateForegroundNotification()
 
@@ -215,7 +218,7 @@ class ConnectXTunnelService : CoordinatedVpnService() {
     }
 
     private fun establishTestTunnel(): ParcelFileDescriptor = Builder()
-        .setSession("ConnectX v0.3 alpha diagnostics")
+        .setSession("ConnectX diagnostics")
         .setMtu(DEFAULT_MTU)
         .addAddress(LOCAL_TUN_ADDRESS, LOCAL_TUN_PREFIX)
         // Strategy alpha intentionally keeps only TEST-NET-1. Ordinary
@@ -252,7 +255,7 @@ class ConnectXTunnelService : CoordinatedVpnService() {
 
         val credentials = Socks5Credentials.random()
         val tcpTargetResolver = if (tcpProbeEchoPort == null || tcpProbeSource == null) {
-            RelayTargetResolver.IDENTITY
+            RelayTargetResolver.DENY_ALL
         } else {
             ExactRelayTargetOverride(
                 source = tcpProbeSource,
@@ -972,7 +975,7 @@ class ConnectXTunnelService : CoordinatedVpnService() {
                 putExtra(TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS, result.relayConnections)
             }
         }
-        sendBroadcast(statusIntent)
+        sendSessionStatus(statusIntent)
     }
 
     private fun currentAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: Build.CPU_ABI
