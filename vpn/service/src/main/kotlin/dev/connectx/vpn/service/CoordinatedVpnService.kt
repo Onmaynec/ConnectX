@@ -25,6 +25,7 @@ private object VpnLifecycleCoordinator {
  * start ID. A failed cleanup quarantines the coordinator until process restart.
  */
 abstract class CoordinatedVpnService : VpnService() {
+    private val consent = RevocationGuard()
     @Volatile private var destroyed = false
     @Volatile private var latestStartId = 0
     private var commandStartId = 0
@@ -48,6 +49,10 @@ abstract class CoordinatedVpnService : VpnService() {
         // session is still draining on the lifecycle worker.
         if (starting) showStartingNotification(request)
         enqueueSession {
+            // Drain the previous generation using its own Android start ID.
+            if (starting && consent.isRevoked() && VpnLifecycleCoordinator.owner.owns(this)) {
+                stopSession(TunnelContract.REVOKED_MESSAGE)
+            }
             commandStartId = startId
             if (starting) {
                 val owner = VpnLifecycleCoordinator.owner
@@ -58,6 +63,7 @@ abstract class CoordinatedVpnService : VpnService() {
                     finishLifecycle()
                     return@enqueueSession
                 }
+                consent.begin()
                 if (networkMonitor == null) {
                     try {
                         val connectivity = checkNotNull(getSystemService(ConnectivityManager::class.java))
@@ -89,9 +95,42 @@ abstract class CoordinatedVpnService : VpnService() {
     }
 
     final override fun onRevoke() {
-        // VpnService's default onRevoke invokes stopSelf immediately; the
-        // coordinator must first finish cleanup and publish its terminal status.
-        enqueueSession { stopSession() }
+        // Binder never waits for the worker performing establish() or JNI setup.
+        val ticket = consent.revoke() ?: return
+        enqueueSession {
+            if (consent.pending(ticket) && VpnLifecycleCoordinator.owner.owns(this)) {
+                stopSession(TunnelContract.REVOKED_MESSAGE)
+            }
+        }
+    }
+
+    protected fun checkSessionAccess() {
+        check(!destroyed && !consent.isRevoked()) { TunnelContract.REVOKED_MESSAGE }
+    }
+
+    protected fun reserveDelayedCompletion(): Boolean = consent.reserveCompletion()
+
+    /** All terminal paths compete with Binder revocation at one point after cleanup. */
+    protected fun sendSessionStatus(intent: Intent) {
+        if (intent.getStringExtra(TunnelContract.EXTRA_STATUS) == TunnelContract.STATUS_STARTED) {
+            if (!consent.isRevoked() && !destroyed) sendBroadcast(intent)
+            return
+        }
+        if (!consent.finish()) {
+            sendBroadcast(intent)
+            return
+        }
+        // Never attach result data from an interrupted session.
+        val message = if (cleanupFailed) {
+            "Разрешение VPN отозвано. Не удалось завершить очистку. Перезапустите ConnectX."
+        } else TunnelContract.REVOKED_MESSAGE
+        sendBroadcast(Intent(TunnelContract.ACTION_STATUS).apply {
+            setPackage(packageName)
+            putExtra(TunnelContract.EXTRA_SESSION_ID, intent.getLongExtra(TunnelContract.EXTRA_SESSION_ID, 0L))
+            putExtra(TunnelContract.EXTRA_ENGINE_MODE, intent.getStringExtra(TunnelContract.EXTRA_ENGINE_MODE))
+            putExtra(TunnelContract.EXTRA_STATUS, TunnelContract.STATUS_REVOKED)
+            putExtra(TunnelContract.EXTRA_ERROR, message)
+        })
     }
 
     final override fun onDestroy() {
@@ -106,6 +145,7 @@ abstract class CoordinatedVpnService : VpnService() {
                     destroySession()
                     if (unexpected) rejectCommand(null, "VPN-сервис завершён системой")
                 } finally {
+                    consent.finish()
                     owner.release(this, cleanupFailed)
                 }
             }
@@ -144,6 +184,7 @@ abstract class CoordinatedVpnService : VpnService() {
 
     /** Call only from the serialized worker, after resources have been closed. */
     protected fun finishLifecycle() {
+        consent.finish()
         closeNetworkMonitor()
         VpnLifecycleCoordinator.owner.release(this, cleanupFailed)
         // stopSelfResult refuses a stale completion if Android has delivered a

@@ -92,6 +92,8 @@ object TunnelContract {
     const val MODE_NATIVE_EXTERNAL_TLS_EVIDENCE = "native_external_tls_evidence"
 
     const val STATUS_STARTED = "started"
+    const val STATUS_REVOKED = "revoked"
+    const val REVOKED_MESSAGE = "Android отозвал разрешение VPN. Для повторного запуска подтвердите разрешение."
     const val STATUS_STOPPED = "stopped"
     const val STATUS_PROBE_SUCCEEDED = "probe_succeeded"
     const val STATUS_UDP_PROBE_SUCCEEDED = "udp_probe_succeeded"

@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     HomeScreen(
                         uiState = baseUiState.forExternalEvidence(evidence.status),
                         onToggle = ::toggleTunnel,
+                        onClearTraffic = { dispatch(ConnectionEvent.ClearTraffic) },
                         onNativeSelfTest = {
                             requestTunnelPermission(EngineMode.NATIVE_SELF_TEST)
                         },
@@ -433,9 +434,9 @@ private fun Intent.toStrategyEvaluationEvent(): ConnectionEvent.StrategyEvaluati
         baselineFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_BASELINE_FAILURE),
         strategyFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_PHASE_FAILURE),
         recoveryFailure = getStringExtra(TunnelContract.EXTRA_STRATEGY_RECOVERY_FAILURE),
-        uploadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_UPLOADED_BYTES, 0L),
-        downloadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES, 0L),
-        relayConnections = getLongExtra(TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS, 0L),
+        uploadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_UPLOADED_BYTES, -1L),
+        downloadedBytes = getLongExtra(TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES, -1L),
+        relayConnections = getLongExtra(TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS, -1L),
         gateState = getStringExtra(TunnelContract.EXTRA_STRATEGY_GATE_STATE).orEmpty(),
         cooldownUntilElapsedMillis = optionalNonNegativeLong(
             TunnelContract.EXTRA_STRATEGY_COOLDOWN_UNTIL_MILLIS,
@@ -523,6 +524,7 @@ internal object UiSessionStore {
             val status = statusIntent.getStringExtra(TunnelContract.EXTRA_STATUS) ?: return
             if (status in setOf(
                     TunnelContract.STATUS_STOPPED,
+                    TunnelContract.STATUS_REVOKED,
                     TunnelContract.STATUS_ERROR,
                     TunnelContract.STATUS_PROBE_SUCCEEDED,
                     TunnelContract.STATUS_UDP_PROBE_SUCCEEDED,
@@ -558,19 +560,19 @@ internal object UiSessionStore {
                     ConnectionEvent.ProbeCompleted(
                         latencyMillis = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_LATENCY_MILLIS,
-                            0L,
+                            -1L,
                         ),
                         uploadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_UPLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         downloadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         relayConnections = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS,
-                            0L,
+                            -1L,
                         ),
                         nativeVersion = statusIntent.getStringExtra(
                             TunnelContract.EXTRA_NATIVE_VERSION,
@@ -585,19 +587,19 @@ internal object UiSessionStore {
                     ConnectionEvent.UdpProbeCompleted(
                         latencyMillis = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_LATENCY_MILLIS,
-                            0L,
+                            -1L,
                         ),
                         uploadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_UPLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         downloadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         relayAssociations = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_RELAY_ASSOCIATIONS,
-                            0L,
+                            -1L,
                         ),
                         datagrams = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_DATAGRAMS,
@@ -616,19 +618,19 @@ internal object UiSessionStore {
                     ConnectionEvent.DnsProbeCompleted(
                         latencyMillis = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_LATENCY_MILLIS,
-                            0L,
+                            -1L,
                         ),
                         uploadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_UPLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         downloadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         relayAssociations = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_RELAY_ASSOCIATIONS,
-                            0L,
+                            -1L,
                         ),
                         datagrams = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_DATAGRAMS,
@@ -669,19 +671,19 @@ internal object UiSessionStore {
                         ),
                         latencyMillis = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_LATENCY_MILLIS,
-                            0L,
+                            -1L,
                         ),
                         uploadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_UPLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         downloadedBytes = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_DOWNLOADED_BYTES,
-                            0L,
+                            -1L,
                         ),
                         relayConnections = statusIntent.getLongExtra(
                             TunnelContract.EXTRA_PROBE_RELAY_CONNECTIONS,
-                            0L,
+                            -1L,
                         ),
                         nativeVersion = statusIntent.getStringExtra(
                             TunnelContract.EXTRA_NATIVE_VERSION,
@@ -697,10 +699,11 @@ internal object UiSessionStore {
                 )
 
                 TunnelContract.STATUS_STOPPED -> dispatch(ConnectionEvent.TunnelStopped)
-                TunnelContract.STATUS_ERROR -> dispatch(
+                TunnelContract.STATUS_ERROR, TunnelContract.STATUS_REVOKED -> dispatch(
                     ConnectionEvent.Failed(
                         statusIntent.getStringExtra(TunnelContract.EXTRA_ERROR)
                             ?: "Неизвестная ошибка локального TUN",
+                        revoked = status == TunnelContract.STATUS_REVOKED,
                     ),
                 )
             }
@@ -817,8 +820,9 @@ internal object UiSessionStore {
                 )
             }
 
-            TunnelContract.STATUS_ERROR -> {
-                journal.record(JournalKind.EVIDENCE_ERROR)
+            TunnelContract.STATUS_ERROR, TunnelContract.STATUS_REVOKED -> {
+                val revoked = intent.getStringExtra(TunnelContract.EXTRA_STATUS) == TunnelContract.STATUS_REVOKED
+                journal.record(if (revoked) JournalKind.REVOKED else JournalKind.EVIDENCE_ERROR)
                 externalEvidenceState.value = externalEvidenceState.value.copy(
                     status = ExternalTlsEvidenceStatus.ERROR,
                     error = intent.getStringExtra(TunnelContract.EXTRA_ERROR)

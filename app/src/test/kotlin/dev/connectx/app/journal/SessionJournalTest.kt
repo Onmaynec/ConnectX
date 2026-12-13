@@ -13,6 +13,15 @@ import org.junit.Test
 class SessionJournalTest {
     private val journal = SessionJournal { 1234L }
 
+    @Test fun revokeIsAClassifiedErrorAndClearingTrafficLeavesJournalIntact() {
+        journal.configure(true)
+        journal.record(ConnectionEvent.Failed("secret", revoked = true), EngineMode.NATIVE_TCP_PROBE)
+        journal.record(ConnectionEvent.ClearTraffic, EngineMode.FOUNDATION)
+        assertEquals(JournalKind.REVOKED, journal.entries.single().kind)
+        assertTrue(JournalFilter.ERRORS.matches(journal.entries.single()))
+        assertFalse(journal.entries.toString().contains("secret"))
+    }
+
     @Test fun optInBoundAndErase() {
         journal.record(JournalKind.STARTED)
         assertTrue(journal.entries.isEmpty())

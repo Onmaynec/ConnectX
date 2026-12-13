@@ -10,6 +10,16 @@ All notable changes to ConnectX are documented in this file.
 - Execute the alpha.7 kit on a physical arm64 device and attach its validated bundle.
 - First strategy verified on a reproducible restricted network.
 
+## [0.4.0-alpha.4]
+
+### Tunnel Stability & Traffic Foundation
+
+- Android и мост Go обновлены до 0.4.0-alpha.4, versionCode 20.
+- Все четыре VPN-сервиса учитывают отзыв разрешения во время запуска и при завершении. Интерфейс и журнал различают отказ при запросе и отзыв действующего разрешения.
+- TCP в лабораторном relay по умолчанию отключён. Несовпадение адреса или порта отклоняется до создания исходящего сокета.
+- На главном экране и в статистике отображаются реальные счётчики последних 12 проверок Lab. Добавлены разбивка по режимам и очистка истории в памяти.
+- Добавлены тесты отмены и повторного запуска, отказов SOCKS5, агрегации и очистки. Сохранена поддержка старых отчётов с физических устройств.
+
 ## [0.4.0-alpha.3]
 
 ### Добавлено

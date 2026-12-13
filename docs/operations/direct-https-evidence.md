@@ -11,8 +11,8 @@
 
 ~~~powershell
 git fetch origin --tags
-$commit = git rev-parse 'v0.4.0-alpha.3^{commit}'
-$apk = '.\ConnectX-v0.4.0-alpha.3-debug.apk'
+$commit = git rev-parse 'v0.4.0-alpha.4^{commit}'
+$apk = '.\ConnectX-v0.4.0-alpha.4-debug.apk'
 python .\scripts\validate_connectivity_report.py wifi.txt --commit $commit --apk $apk --physical
 python .\scripts\validate_connectivity_report.py mobile.txt --commit $commit --apk $apk --physical
 ~~~

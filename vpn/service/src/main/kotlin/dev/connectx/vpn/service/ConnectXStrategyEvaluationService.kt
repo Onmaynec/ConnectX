@@ -144,8 +144,10 @@ class ConnectXStrategyEvaluationService : CoordinatedVpnService() {
             }
             relay = localRelay
 
+            checkSessionAccess()
             val tunnel = establishTestTunnel()
             tunnelDescriptor = tunnel
+            checkSessionAccess()
 
             check(NativeTunBridge.isAvailable()) {
                 NativeTunBridge.loadError()
@@ -176,6 +178,7 @@ class ConnectXStrategyEvaluationService : CoordinatedVpnService() {
             }
             nativeVersion = version
 
+            checkSessionAccess()
             publishStatus(
                 status = TunnelContract.STATUS_STARTED,
                 nativeVersion = version,
@@ -193,7 +196,7 @@ class ConnectXStrategyEvaluationService : CoordinatedVpnService() {
     }
 
     private fun establishTestTunnel(): ParcelFileDescriptor = Builder()
-        .setSession("ConnectX v0.3 alpha strategy evaluation")
+        .setSession("ConnectX strategy evaluation")
         .setMtu(DEFAULT_MTU)
         .addAddress(LOCAL_TUN_ADDRESS, LOCAL_TUN_PREFIX)
         .addRoute(TunnelContract.TEST_ROUTE, TunnelContract.TEST_ROUTE_PREFIX)
@@ -690,7 +693,7 @@ class ConnectXStrategyEvaluationService : CoordinatedVpnService() {
                 )
             }
         }
-        sendBroadcast(intent)
+        sendSessionStatus(intent)
     }
 
     private fun promoteToForeground(sessionId: Long) {

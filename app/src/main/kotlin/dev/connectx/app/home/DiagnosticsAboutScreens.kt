@@ -150,15 +150,16 @@ internal fun DiagnosticsScreen(
         item {
             CxCard {
                 Text(
-                    text = "Последние реальные метрики",
+                    text = "Последнее измерение Lab",
                     color = CxColors.Text,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(8.dp))
+                DiagnosticLine("Режим", uiState.traffic.latest?.let { engineModeTitle(it.mode) } ?: "—")
                 DiagnosticLine("Отправлено", uiState.latestUploadedBytes().formatBytesOrDash())
                 DiagnosticLine("Получено", uiState.latestDownloadedBytes().formatBytesOrDash())
                 DiagnosticLine("Задержка", uiState.latestLatencyMillis()?.let { "$it ms" } ?: "—")
-                DiagnosticLine("Relay-соединения", uiState.latestConnectionCount()?.toString() ?: "—")
+                DiagnosticLine("Соединения / ассоциации", uiState.latestConnectionCount()?.toString() ?: "—")
             }
         }
     }
@@ -244,6 +245,7 @@ internal fun DiagnosticLine(label: String, value: String) {
 
 @Composable
 internal fun QuickActionsScreen(
+    onClearTraffic: () -> Unit,
     uiState: ConnectionUiState,
     onToggle: () -> Unit,
     onDiagnostics: () -> Unit,
@@ -272,11 +274,11 @@ internal fun QuickActionsScreen(
                 )
                 QuickActionCard(
                     title = "Очистить\nстатистику",
-                    subtitle = "Хранилище ещё не подключено",
+                    subtitle = "График и сводка Lab",
                     symbol = "↻",
-                    symbolColor = CxColors.TextMuted,
-                    enabled = false,
-                    onClick = { },
+                    symbolColor = CxColors.Purple,
+                    enabled = uiState.traffic.latest != null,
+                    onClick = onClearTraffic,
                     modifier = Modifier.weight(1f),
                 )
             }

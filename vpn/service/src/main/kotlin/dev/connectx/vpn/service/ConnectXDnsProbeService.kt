@@ -114,9 +114,7 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
             val localRelay = DirectTcpRelay(
                 socketProtector = SocketProtector { false },
                 credentials = credentials,
-                targetResolver = RelayTargetResolver { _, _ ->
-                    throw IllegalArgumentException("TCP is disabled in DNS probe mode")
-                },
+                targetResolver = RelayTargetResolver.DENY_ALL,
                 datagramSocketProtector = DatagramSocketProtector { socket ->
                     protect(socket)
                 },
@@ -131,8 +129,10 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
             }
             relay = localRelay
 
+            checkSessionAccess()
             val tunnel = establishTestTunnel()
             tunnelDescriptor = tunnel
+            checkSessionAccess()
 
             check(NativeTunBridge.isAvailable()) {
                 NativeTunBridge.loadError()
@@ -163,6 +163,7 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
             }
             nativeVersion = version
 
+            checkSessionAccess()
             publishStatus(
                 status = TunnelContract.STATUS_STARTED,
                 nativeVersion = version,
@@ -179,7 +180,7 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
     }
 
     private fun establishTestTunnel(): ParcelFileDescriptor = Builder()
-        .setSession("ConnectX v0.2 alpha DNS diagnostics")
+        .setSession("ConnectX DNS diagnostics")
         .setMtu(DEFAULT_MTU)
         .addAddress(LOCAL_TUN_ADDRESS, LOCAL_TUN_PREFIX)
         .addRoute(TunnelContract.TEST_ROUTE, TunnelContract.TEST_ROUTE_PREFIX)
@@ -447,7 +448,7 @@ class ConnectXDnsProbeService : CoordinatedVpnService() {
                 putExtra(TunnelContract.EXTRA_PROBE_DNS_ANSWER, probe.answer)
             }
         }
-        sendBroadcast(intent)
+        sendSessionStatus(intent)
     }
 
     private fun promoteToForeground(sessionId: Long) {

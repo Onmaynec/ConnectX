@@ -13,6 +13,7 @@ internal enum class JournalKind(val title: String, val isError: Boolean = false)
     REQUESTED("Запрошен запуск"),
     PERMISSION("Ожидание разрешения VPN"),
     GRANTED("Разрешение VPN получено"),
+    REVOKED("Разрешение VPN отозвано", true),
     DENIED("Разрешение VPN отклонено", true),
     STARTED("Локальный TUN запущен"),
     STOPPING("Запрошена остановка"),
@@ -72,6 +73,7 @@ internal class SessionJournal(private val clock: () -> Long = System::currentTim
 
     fun record(event: ConnectionEvent, currentMode: EngineMode) {
         when (event) {
+            ConnectionEvent.ClearTraffic -> Unit
             is ConnectionEvent.StartRequested -> record(JournalKind.REQUESTED, event.mode)
             ConnectionEvent.PermissionRequired -> record(JournalKind.PERMISSION)
             ConnectionEvent.PermissionGranted -> record(JournalKind.GRANTED)
@@ -79,7 +81,8 @@ internal class SessionJournal(private val clock: () -> Long = System::currentTim
             is ConnectionEvent.TunnelStarted -> record(JournalKind.STARTED, event.mode)
             ConnectionEvent.StopRequested -> record(JournalKind.STOPPING, currentMode)
             ConnectionEvent.TunnelStopped -> record(JournalKind.STOPPED, currentMode)
-            is ConnectionEvent.Failed -> record(JournalKind.FAILED, currentMode)
+            is ConnectionEvent.Failed ->
+                record(if (event.revoked) JournalKind.REVOKED else JournalKind.FAILED, currentMode)
             is ConnectionEvent.NativeAvailabilityChecked ->
                 record(if (event.available) JournalKind.NATIVE_OK else JournalKind.NATIVE_ERROR)
             is ConnectionEvent.ProbeCompleted -> record(JournalKind.LAB_DONE, EngineMode.NATIVE_TCP_PROBE, event.latencyMillis)

@@ -22,7 +22,8 @@ import org.junit.runner.RunWith
 class StrategyFoundationInstrumentedTest {
     @Test
     fun packagedStrategyIsDisabledByDefaultAndProducesLosslessLabPlanWhenExplicitlyEnabled() {
-        assertEquals("0.4.0-alpha.3", BuildConfig.VERSION_NAME)
+        assertEquals("0.4.0-alpha.4", BuildConfig.VERSION_NAME)
+        assertEquals(20, BuildConfig.VERSION_CODE)
 
         val strategy = TlsClientHelloSplitStrategy()
         assertEquals(TlsClientHelloSplitStrategy.ID, strategy.descriptor.id)

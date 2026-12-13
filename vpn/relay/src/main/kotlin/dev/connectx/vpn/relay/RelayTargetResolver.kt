@@ -11,31 +11,24 @@ data class RelayTarget(
     }
 }
 
-/**
- * Resolves the actual protected outbound target for one authenticated request.
- *
- * Production traffic uses [IDENTITY]. Alpha diagnostics may use an exact,
- * explicitly bounded override for a reserved TEST-NET endpoint.
- */
+/** Select the protected destination before creating an outbound socket. */
 fun interface RelayTargetResolver {
     fun resolve(host: String, port: Int): RelayTarget
 
     companion object {
-        val IDENTITY: RelayTargetResolver = RelayTargetResolver { host, port ->
-            RelayTarget(host = host, port = port)
+        val DENY_ALL = RelayTargetResolver { _, _ ->
+            throw IllegalArgumentException("TCP is disabled for this session")
         }
     }
 }
 
-/** Rewrites one exact source endpoint and leaves every other target untouched. */
+/** An authenticated client may request only the configured endpoint. */
 class ExactRelayTargetOverride(
     private val source: RelayTarget,
     private val destination: RelayTarget,
 ) : RelayTargetResolver {
-    override fun resolve(host: String, port: Int): RelayTarget =
-        if (host == source.host && port == source.port) {
-            destination
-        } else {
-            RelayTarget(host = host, port = port)
-        }
+    override fun resolve(host: String, port: Int): RelayTarget {
+        require(host == source.host && port == source.port) { "TCP target outside allow-list" }
+        return destination
+    }
 }

@@ -25,7 +25,7 @@ class NativeTunBridgeInstrumentedTest {
 
             assertTrue(
                 report.version,
-                report.version.startsWith("connectx-go-bridge/0.4.0-alpha.3"),
+                report.version.startsWith("connectx-go-bridge/0.4.0-alpha.4"),
             )
             assertTrue(
                 report.version,
