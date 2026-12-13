@@ -225,6 +225,17 @@ jobs:
           "$ADB" shell getprop ro.product.cpu.abi
           "$ADB" shell getprop ro.build.version.sdk
 
+      - name: Keep the disposable emulator on Wi-Fi for fixed-network tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The image can request mobile data in the background and switch
+          # defaults mid-session. A real handover correctly stops the VPN.
+          # Select only the emulator created above, never a USB device.
+          ADB="$ANDROID_SDK_ROOT/platform-tools/adb"
+          "$ADB" -e shell svc data disable
+          "$ADB" -e shell svc wifi enable
+
       - name: Run isolated strategy, evidence, JNI, TCP, UDP and DNS gates
         shell: bash
         run: |
@@ -304,11 +315,16 @@ jobs:
             connectivity-diagnostics \
             dev.connectx.app.ConnectivityDiagnosticsInstrumentedTest
           run_app_gate \
-            transport-network \
-            dev.connectx.app.TransportNetworkInstrumentedTest
-          run_app_gate \
             lifecycle-soak \
             dev.connectx.app.NativeLifecycleSoakInstrumentedTest
+
+          # Keep the original loss/recovery gate with both radios available.
+          # Run it last so network revalidation cannot perturb the FD baseline.
+          "$ADB" -e shell svc data enable
+          sleep 15
+          run_app_gate \
+            transport-network \
+            dev.connectx.app.TransportNetworkInstrumentedTest
 
       - name: Collect emulator diagnostics
         if: always()
