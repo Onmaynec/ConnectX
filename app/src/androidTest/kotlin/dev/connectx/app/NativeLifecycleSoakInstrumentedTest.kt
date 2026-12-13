@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Debug
 import android.os.Handler
@@ -33,6 +35,9 @@ class NativeLifecycleSoakInstrumentedTest {
     fun fiftyNativeTunSessionsStayWithinCumulativeFdBudget() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        if (InstrumentationRegistry.getArguments().getString("requireWifiOnly") == "true") {
+            assertWifiOnly(context)
+        }
         val statuses = LinkedBlockingQueue<Intent>()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -130,5 +135,21 @@ class NativeLifecycleSoakInstrumentedTest {
             runCatching { context.unregisterReceiver(receiver) }
             shell("appops set ${context.packageName} ACTIVATE_VPN default")
         }
+    }
+
+    // Precondition for the ephemeral CI fixture only. Never change a device's
+    // radios from the test or treat a handover as a successful cycle.
+    @Suppress("DEPRECATION")
+    private fun assertWifiOnly(context: Context) {
+        val manager = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
+        val underlying = manager.allNetworks.mapNotNull(manager::getNetworkCapabilities).filter {
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        assertTrue("CI requires a Wi-Fi network before the soak", underlying.isNotEmpty())
+        assertTrue("Unexpected network during the Wi-Fi-only soak", underlying.all {
+            it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        })
     }
 }
