@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict, dependency-free validation for ConnectX guarded prereleases."""
+"""Strict, dependency-free validation for ConnectX guarded releases."""
 
 from __future__ import annotations
 
