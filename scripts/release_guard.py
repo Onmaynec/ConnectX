@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+-alpha\.\d+$")
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_CODE_RE = re.compile(r"versionCode\s*=\s*(\d+)")
 VERSION_NAME_RE = re.compile(r'versionName\s*=\s*"([^"]+)"')
@@ -95,8 +95,9 @@ def manifest_from_mapping(raw: Mapping[str, Any]) -> ReleaseManifest:
 
     _require(type(schema_version) is int and schema_version == 1, "schema_version must be 1")
     _require(type(publish) is bool, "publish must be boolean")
-    _require(prerelease is True, "prerelease must be true for alpha releases")
-    _require(isinstance(version_name, str) and VERSION_RE.fullmatch(version_name) is not None, "version_name must match X.Y.Z-alpha.N")
+    _require(isinstance(version_name, str) and VERSION_RE.fullmatch(version_name) is not None, "version_name must match X.Y.Z[-alpha.N|-beta.N|-rc.N]")
+    expected_prerelease = "-" in version_name
+    _require(prerelease is expected_prerelease, "prerelease must match the version channel")
     _require(type(version_code) is int and version_code > 0, "version_code must be a positive integer")
     _require(tag == f"v{version_name}", "tag must equal v + version_name")
     _require(isinstance(title, str) and title.startswith(f"ConnectX v{version_name} — "), "title must start with the exact ConnectX version")
