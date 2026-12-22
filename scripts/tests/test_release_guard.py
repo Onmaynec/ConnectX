@@ -71,6 +71,41 @@ class ManifestValidationTest(unittest.TestCase):
         with self.assertRaises(GuardError):
             manifest_from_mapping({**VALID, "prerelease": False})
 
+    def test_beta_and_release_candidate_are_prereleases(self) -> None:
+        for version in ("0.8.0-beta.1", "0.9.0-rc.2"):
+            with self.subTest(version=version):
+                values = {
+                    **VALID,
+                    "version_name": version,
+                    "tag": f"v{version}",
+                    "title": f"ConnectX v{version} — Candidate",
+                    "prerelease": True,
+                }
+                self.assertEqual(manifest_from_mapping(values).version_name, version)
+
+    def test_stable_release_is_not_a_prerelease(self) -> None:
+        values = {
+            **VALID,
+            "version_name": "1.0.0",
+            "tag": "v1.0.0",
+            "title": "ConnectX v1.0.0 — Stable",
+            "prerelease": False,
+        }
+        manifest = manifest_from_mapping(values)
+        self.assertFalse(manifest.prerelease)
+        with self.assertRaises(GuardError):
+            manifest_from_mapping({**values, "prerelease": True})
+
+    def test_invalid_version_channels_are_rejected(self) -> None:
+        for version in ("1.0", "1.0.0-dev.1", "1.0.0-beta", "1.0.0-rc.0-extra", "1.0.0+meta"):
+            with self.subTest(version=version), self.assertRaises(GuardError):
+                manifest_from_mapping({
+                    **VALID,
+                    "version_name": version,
+                    "tag": f"v{version}",
+                    "title": f"ConnectX v{version} — Candidate",
+                })
+
 
 class ProvenanceValidationTest(unittest.TestCase):
     def setUp(self) -> None:
